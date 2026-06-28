@@ -1,0 +1,131 @@
+"""Smart suggestion generator for follow-up questions."""
+from __future__ import annotations
+
+import re
+from typing import Any
+
+import pandas as pd
+
+
+_PII_PATTERNS = [
+    r"\bemail\b",
+    r"\bphone\b", r"\bphonenumber\b", r"\bmobile\b", r"\bcell\b",
+    r"\bssn\b", r"\bsocial security\b", r"\bsocialsecurity\b",
+    r"\bpassword\b", r"\bpasswd\b", r"\bpwd\b",
+    r"\bcredit card\b", r"\bcreditcard\b", r"\bcard number\b", r"\bcardnumber\b",
+    r"\bcc number\b", r"\bccnumber\b",
+    r"\bcvv\b", r"\bcvc\b",
+    r"\baddress\b", r"\bstreet\b", r"\bzip\b", r"\bpostal\b", r"\bpostcode\b",
+    r"\bip address\b", r"\bipaddress\b",
+    r"\bip\b(?![a-z])",
+    r"\buser agent\b", r"\buseragent\b",
+    r"\bdob\b", r"\bdate of birth\b", r"\bdateofbirth\b", r"\bbirthday\b",
+    r"\btax id\b", r"\btaxid\b", r"\bein\b",
+    r"\bssn last\b",
+    r"\bpassport\b", r"\bdriver license\b", r"\bdriverlicense\b",
+    r"\bsecret\b", r"\bapi key\b", r"\bapikey\b", r"\btoken\b",
+] 
+
+
+def has_pii(columns: list[dict]) -> list[str]:
+    """Return list of PII column names found using word-boundary regex patterns."""
+    found = []
+    compiled = [re.compile(p, re.IGNORECASE) for p in _PII_PATTERNS]
+    for c in columns:
+        name = c.get("name", "")
+        name_norm = re.sub(r"[-_.]+", " ", name)
+        for pat in compiled:
+            if pat.search(name_norm):
+                found.append(name)
+                break
+    return found
+
+
+def suggest_followups(
+    df: pd.DataFrame,
+    table_name: str = "",
+) -> list[str]:
+    """Generate up to 4 contextual follow-up question suggestions."""
+    if df is None or df.empty:
+        return []
+    suggestions = []
+    cols = list(df.columns)
+    types = {c: str(df[c].dtype) for c in cols}
+    numeric = [c for c, t in types.items() if "int" in t or "float" in t]
+    temporal = [c for c, t in types.items() if "datetime" in t]
+    non_numeric = [c for c in cols if c not in numeric and c not in temporal]
+    categorical = [c for c in non_numeric if df[c].nunique() < max(20, len(df) * 0.1)]
+    id_like = [c for c in non_numeric if c not in categorical]
+    pii_set = {p.lower() for p in [
+        "email", "phone", "ssn", "password", "address", "ip",
+        "credit card", "card number", "cvv", "dob", "birthday",
+        "passport", "driver license", "secret", "api key", "token",
+        "user agent", "tax id",
+    ]}
+
+    if temporal and numeric:
+        suggestions.append(f"Show {numeric[0]} trends by {temporal[0]}")
+    if categorical and numeric:
+        top_cat = df[categorical[0]].value_counts().head(3).index.tolist()
+        if top_cat:
+            val = top_cat[0]
+            if isinstance(val, str):
+                val = val.replace("'", "''")
+            suggestions.append(f"Filter where `{categorical[0]}` = '{val}'")
+        suggestions.append(f"Compare average {numeric[0]} across `{categorical[0]}`")
+    if len(numeric) >= 2:
+        suggestions.append(f"Rank by {numeric[0]} and {numeric[1]}")
+    if categorical:
+        suggestions.append(f"Group by `{categorical[0]}` and count rows")
+    if id_like:
+        c = id_like[0]
+        if c.lower() not in pii_set and not any(p in c.lower() for p in pii_set):
+            suggestions.append(f"Show full record by `{c}`")
+    if not suggestions:
+        if numeric:
+            suggestions.append(f"Summarize `{numeric[0]}` (min, max, average)")
+        else:
+            suggestions.append(f"Show first 10 rows of {table_name}" if table_name else "Show top 10 rows")
+
+    return suggestions[:4] 
+
+
+def explain_error(err: str, schema: list[dict] | None = None) -> str:
+    """Make SQL errors actionable by suggesting fixes across SQL dialects."""
+    e = err.lower()
+
+    table_not_found_patterns = [
+        ("catalog error", "does not exist"),
+        ("does not exist",),
+        ("doesn't exist",),
+        ("undefined table",),
+        ("no such table",),
+        ("unknown table",),
+        ("table not found",),
+        ("relation", "does not exist"),
+    ]
+    for combo in table_not_found_patterns:
+        if all(token in e for token in combo):
+            if schema:
+                tables = [s.get("table", "?") for s in schema if "table" in s]
+                if tables:
+                    return f"💡 Try one of: {', '.join(f'`{t}`' for t in tables[:6])}"
+            return "💡 The table doesn't exist. Use `list_tables` to see what's available."
+
+    if "syntax error" in e or "parse error" in e or "syntax error at" in e:
+        return "💡 Check the SQL syntax. Common issues: missing comma, unclosed quote, reserved keyword used as column name."
+    if "permission denied" in e or "access denied" in e or "insufficient privilege" in e:
+        if "password" in e or "authentication" in e or "api" in e or "credential" in e:
+            return "💡 Authentication failed. Check the API key or connection credentials."
+        return "💡 Permission issue. The connection user may lack access to this table."
+    if "authentication failed" in e or "auth failed" in e or "invalid api key" in e:
+        return "💡 Authentication failed. Check the API key or connection credentials."
+    if "timeout" in e or "timed out" in e:
+        return "💡 Query took too long. Try adding LIMIT or filtering on indexed columns."
+    if "connection" in e and ("refused" in e or "failed" in e or "unreachable" in e):
+        return "💡 Can't reach the database. Check the connection in the sidebar."
+    if "ambiguous" in e:
+        return "💡 Column name is ambiguous. Qualify it with the table name (e.g., `orders.id`)."
+    if "no space left" in e or "disk full" in e:
+        return "💡 Disk is full. Free space on your local drive."
+    return ""

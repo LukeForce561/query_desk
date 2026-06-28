@@ -19,6 +19,8 @@ from query_desk.tools.agent_router import AgentRouter
 from query_desk.tools.connection_manager import ConnectionManager
 from query_desk.tools.schema_discovery import discover_schema
 from query_desk.tools.sql_executor import SQLExecutor
+from query_desk.data.samples import DATASETS as SAMPLE_DATASETS, get_sample, safe_table_name
+from query_desk.data.suggestions import suggest_followups, explain_error, has_pii
 from query_desk.ui.chat import add_assistant_message, add_tool_message, display_conversation
 from query_desk.ui.sidebar import render_sidebar, render_jobs_panel
 from query_desk.ui.styles import DARK_CSS
@@ -31,6 +33,88 @@ LOCAL_CACHE_DB = str(DEFAULT_DB_DIR / "local_cache.duckdb")
 def _ensure_paths():
     d = Path.home() / ".querydesk"
     (d / "exports").mkdir(parents=True, exist_ok=True)
+
+
+def _record_query(sql: str, conv_id: str):
+    if not sql or not sql.strip():
+        return
+    sql = sql.strip()
+    history = st.session_state.get("query_history", {})
+    conv_hist = history.get(conv_id, [])
+    conv_hist = [s for s in conv_hist if s != sql]
+    conv_hist.insert(0, sql)
+    history[conv_id] = conv_hist[:25]
+    st.session_state.query_history = history
+
+
+def _set_last(df, sql: str, conv_id: str):
+    st.session_state.last_df_by_conv[conv_id] = df
+    st.session_state.last_sql_by_conv[conv_id] = sql
+
+
+def _get_last(conv_id: str):
+    df = st.session_state.last_df_by_conv.get(conv_id)
+    sql = st.session_state.last_sql_by_conv.get(conv_id)
+    return df, sql
+
+
+def _refresh_local_schema():
+    """Re-discover the _local DuckDB schema and update the store."""
+    engine = st.session_state.sql_executor._engines.get("_local")
+    if engine is None:
+        return
+    schema_data = discover_schema(f"duckdb:///{LOCAL_CACHE_DB}", "duckdb", engine=engine)
+    conns = st.session_state.store.list_connections()
+    duck_conn = next((c for c in conns if c.name == "_local"), None)
+    if duck_conn:
+        duck_conn.schema_snapshot = schema_data
+        st.session_state.store.add_connection(duck_conn)
+
+
+def _load_samples():
+    """Load all sample datasets into the _local DuckDB engine."""
+    engine = st.session_state.sql_executor._engines.get("_local")
+    if engine is None:
+        return False
+    try:
+        from query_desk.data.samples import load_all_into
+        load_all_into(engine)
+        _refresh_local_schema()
+        return True
+    except Exception as e:
+        st.error(f"Failed to load samples: {e}")
+        return False
+
+
+def _load_single_sample(label: str):
+    engine = st.session_state.sql_executor._engines.get("_local")
+    if engine is None:
+        return False
+    try:
+        df = get_sample(label)
+        if df is None:
+            return False
+        tname = safe_table_name(label)
+        df.to_sql(tname, engine, if_exists="replace", index=False)
+        _refresh_local_schema()
+        return True
+    except Exception as e:
+        st.error(f"Failed to load sample: {e}")
+        return False
+
+
+def _has_local_tables() -> bool:
+    """Check whether _local DuckDB has any user/sample tables."""
+    conns = st.session_state.store.list_connections()
+    for c in conns:
+        if c.name == "_local" and c.schema_snapshot:
+            real = [
+                s for s in c.schema_snapshot
+                if "table" in s and "error" not in s
+            ]
+            if real:
+                return True
+    return False
 
 
 def _get_event_loop():
@@ -49,7 +133,8 @@ def init_session_state():
     if "sql_executor" not in st.session_state:
         st.session_state.sql_executor = SQLExecutor()
         st.session_state.sql_executor.register_engine("_local", f"duckdb:///{LOCAL_CACHE_DB}", "duckdb")
-        local_schema = discover_schema(LOCAL_CACHE_DB, "duckdb")
+        local_engine = st.session_state.sql_executor._engines["_local"]
+        local_schema = discover_schema(LOCAL_CACHE_DB, "duckdb", engine=local_engine)
         local_conn = Connection(
             id="00000000-0000-0000-0000-000000000001",
             name="_local",
@@ -74,10 +159,10 @@ def init_session_state():
     elif "current_conversation_id" not in st.session_state:
         st.session_state.current_conversation_id = convs[0].id
 
-    if "last_df" not in st.session_state:
-        st.session_state.last_df = None
-    if "last_sql" not in st.session_state:
-        st.session_state.last_sql = None
+    if "last_df_by_conv" not in st.session_state:
+        st.session_state.last_df_by_conv = {}
+    if "last_sql_by_conv" not in st.session_state:
+        st.session_state.last_sql_by_conv = {}
     if "show_chart_panel" not in st.session_state:
         st.session_state.show_chart_panel = False
     if "selected_chart_types" not in st.session_state:
@@ -95,6 +180,10 @@ def init_session_state():
         st.session_state.export_path = str(Path.home() / ".querydesk" / "exports")
     if "stream_state" not in st.session_state:
         st.session_state.stream_state = None
+    if "recent_files" not in st.session_state:
+        st.session_state.recent_files = []
+    if "query_history" not in st.session_state:
+        st.session_state.query_history = {}  # conv_id -> [sql, ...]
 
 
 def _add_welcome_message(conv_id: str, store: ConversationStore):
@@ -306,8 +395,9 @@ def _exec_tool(tool_name: str, params: dict, agent: AgentRouter, conv_id: str, s
     add_tool_message(conv_id, json.dumps(result), store=store)
     if tool_name == "run_sql" and result.get("success"):
         df = pd.DataFrame(result.get("rows", []), columns=result.get("columns", []))
-        st.session_state.last_df = df
-        st.session_state.last_sql = params.get("sql", "")
+        _set_last(df, params.get("sql", ""), conv_id)
+        if params.get("sql"):
+            _record_query(params["sql"], conv_id)
     return result
 
 
@@ -384,13 +474,27 @@ def _execute_sql_editor(conn_name: str, sql: str, conv_id: str):
     result = agent.execute_tool("run_sql", {"connection": conn_name, "sql": sql})
     if result.get("success"):
         df = pd.DataFrame(result["rows"], columns=result["columns"])
-        st.session_state.last_df = df
-        st.session_state.last_sql = sql
-        add_assistant_message(conv_id, f"✏️ **Edited query** — {result['row_count']} rows × {len(result['columns'])} columns\n\n```sql\n{sql}\n```", store=store)
-        st.toast(f"{result['row_count']} rows returned", icon="✅")
+        _set_last(df, sql, conv_id)
+        _record_query(sql, conv_id)
+        suggestions = suggest_followups(df)
+        sug_str = "\n".join(f"- `{s}`" for s in suggestions[:3])
+        add_assistant_message(
+            conv_id,
+            f"✏️ **Edited query** — **{result['row_count']:,} rows** × {len(result['columns'])} columns\n\n```sql\n{sql}\n```\n\n**Try next:**\n{sug_str}",
+            store=store,
+        )
+        st.toast(f"{result['row_count']:,} rows returned", icon="✅")
     else:
-        add_assistant_message(conv_id, f"❌ {result.get('error', 'Query failed')}", store=store)
-        st.error(result.get("error", "Query failed"))
+        err = result.get('error', 'Query failed')
+        target = next((c for c in store.list_connections() if c.name == conn_name), None)
+        schema = target.schema_snapshot if target else None
+        hint = explain_error(err, schema)
+        add_assistant_message(
+            conv_id,
+            f"❌ **{err}**\n\n```sql\n{sql}\n```\n\n{hint}" if hint else f"❌ {err}\n\n```sql\n{sql}\n```",
+            store=store,
+        )
+        st.error(err)
     st.rerun()
 
 
@@ -459,7 +563,20 @@ def add_user_message(conv_id: str, content: str, store: ConversationStore):
     store.add_message(msg)
     conv = store.get_conversation(conv_id)
     if conv and conv.title in ("New Conversation", "Welcome to QueryDesk"):
-        store.update_conversation_title(conv_id, content[:60])
+        title_seed = content.strip()
+        if title_seed.startswith("/"):
+            parts = title_seed[1:].split(maxsplit=1)
+            if len(parts) > 1 and parts[1].strip():
+                title_seed = parts[1].strip()
+            else:
+                title_seed = None
+        if title_seed:
+            title_seed = title_seed.replace("\n", " ").strip()
+            title_seed = re.sub(r"\s+", " ", title_seed)
+            if title_seed.startswith("~") or title_seed.startswith("/"):
+                title_seed = Path(title_seed).name or title_seed
+            if title_seed and len(title_seed) >= 3:
+                store.update_conversation_title(conv_id, title_seed[:60])
 
 
 def _handle_command(prompt: str, conv_id: str, store: ConversationStore):
@@ -491,28 +608,58 @@ def _handle_command(prompt: str, conv_id: str, store: ConversationStore):
             add_assistant_message(conv_id, "No connections. Add one in the sidebar first.", store=store)
             return
         conn_name = conns[0].name
-        sql = args
-        if ":" in args and not args.startswith(":"):
-            conn_name, _, sql = args.partition(":")
-            conn_name = conn_name.strip()
-            sql = sql.strip()
+        sql = args.strip()
+        m = re.match(r"^([\w\-]+)\s*:\s*(.*)$", sql, re.DOTALL)
+        if m and m.group(1) in {c.name for c in conns}:
+            conn_name = m.group(1)
+            sql = m.group(2).strip()
+        if not sql:
+            add_assistant_message(
+                conv_id,
+                "**Usage:** `/sql <query>` or `/sql <connection>: <query>`",
+                store=store,
+            )
+            return
         agent = st.session_state.agent_router
         agent.clear_results()
         result = agent.execute_tool("run_sql", {"connection": conn_name, "sql": sql})
         if result.get("success"):
             df = pd.DataFrame(result["rows"], columns=result["columns"])
-            st.session_state.last_df = df
-            st.session_state.last_sql = sql
-            add_assistant_message(conv_id, f"✅ **{result['row_count']} rows** × {len(result['columns'])} columns\n\n```sql\n{sql}\n```", store=store)
+            _set_last(df, sql, conv_id)
+            _record_query(sql, conv_id)
+            suggestions = suggest_followups(df)
+            sug_str = "\n".join(f"- `{s}`" for s in suggestions[:3])
+            add_assistant_message(
+                conv_id,
+                f"✅ **{result['row_count']:,} rows** × {len(result['columns'])} columns on `{conn_name}`\n\n```sql\n{sql}\n```\n\n**Try next:**\n{sug_str}",
+                store=store,
+            )
         else:
-            add_assistant_message(conv_id, f"❌ {result.get('error', 'Query failed')}", store=store)
+            err = result.get('error', 'Query failed')
+            target = next((c for c in conns if c.name == conn_name), None)
+            schema = target.schema_snapshot if target else None
+            hint = explain_error(err, schema)
+            add_assistant_message(
+                conv_id,
+                f"❌ **{err}**\n\n```sql\n{sql}\n```\n\n{hint}" if hint else f"❌ {err}\n\n```sql\n{sql}\n```",
+                store=store,
+            )
     elif cmd == "load":
         path = args.strip()
         if not path:
-            add_assistant_message(conv_id, "Usage: `/load <path/to/file.csv>`", store=store)
+            add_assistant_message(
+                conv_id,
+                "**Usage:**\n- `/load <path/to/file.csv>`\n- `/load ~/Downloads/data.csv` (tilde supported)\n- Use the file uploader in the sidebar",
+                store=store,
+            )
             return
+        path = str(Path(path).expanduser())
         if not Path(path).exists():
-            add_assistant_message(conv_id, f"❌ File not found: {path}", store=store)
+            add_assistant_message(
+                conv_id,
+                f"❌ File not found: `{path}`\n\nTry an absolute path, a `~/...` path, or use the sidebar file uploader.",
+                store=store,
+            )
             return
         try:
             ext = Path(path).suffix.lower()
@@ -521,30 +668,47 @@ def _handle_command(prompt: str, conv_id: str, store: ConversationStore):
             elif ext in (".parquet", ".pq"):
                 df = pd.read_parquet(path)
             else:
-                add_assistant_message(conv_id, "❌ Unsupported format. Use .csv or .parquet", store=store)
+                add_assistant_message(conv_id, "❌ Unsupported format. Use `.csv` or `.parquet`.", store=store)
                 return
             table_name = Path(path).stem.replace(" ", "_").replace("-", "_")
+            table_name = re.sub(r"[^a-zA-Z0-9_]", "", table_name) or "loaded_table"
+            conns = store.list_connections()
+            existing_names = set()
+            for c in conns:
+                if c.schema_snapshot:
+                    existing_names.update(s.get("table") for s in c.schema_snapshot if "table" in s)
+            if table_name in existing_names:
+                table_name = f"{table_name}_{uuid.uuid4().hex[:4]}"
+
             duck = st.session_state.sql_executor._engines.get("_local")
             if duck:
                 df.to_sql(table_name, duck, if_exists="replace", index=False)
-            st.session_state.last_df = df
-            st.session_state.last_sql = f"SELECT * FROM {table_name}"
-            add_assistant_message(conv_id, f"📂 Loaded **{path}** → `{table_name}`  \n{len(df)} rows × {len(df.columns)} columns", store=store)
-            conns = store.list_connections()
-            duck_conn = next((c for c in conns if c.name == "_local"), None)
-            if duck_conn:
-                schema = duck_conn.schema_snapshot or []
-                schema = [s for s in schema if s.get("table") != table_name]
-                schema.append({"table": table_name, "columns": [{"name": c, "type": str(df[c].dtype)} for c in df.columns], "row_count": len(df)})
-                duck_conn.schema_snapshot = schema
-                store.add_connection(duck_conn)
+            _set_last(df, f"SELECT * FROM {table_name}", conv_id)
+            if path not in st.session_state.recent_files:
+                st.session_state.recent_files.insert(0, path)
+                st.session_state.recent_files = st.session_state.recent_files[:10]
+
+            pii_cols = has_pii([{"name": c} for c in df.columns])
+            pii_warn = ""
+            if pii_cols:
+                pii_warn = f"\n\n⚠️ **PII detected:** {', '.join(f'`{c}`' for c in pii_cols)} — handle with care."
+
+            suggestions = suggest_followups(df, table_name)
+            sug_str = "\n".join(f"- `{s}`" for s in suggestions[:3])
+            add_assistant_message(
+                conv_id,
+                f"📂 Loaded **{path}** → `{table_name}`  \n**{len(df):,}** rows × **{len(df.columns)}** columns{pii_warn}\n\n**Try asking:**\n{sug_str}",
+                store=store,
+            )
+            _refresh_local_schema()
         except Exception as e:
             add_assistant_message(conv_id, f"❌ Error loading file: {e}", store=store)
     elif cmd == "export":
-        if st.session_state.last_df is not None:
+        last_df, _ = _get_last(conv_id)
+        if last_df is not None:
             path = f"{st.session_state.export_path}/query_{uuid.uuid4().hex}.csv"
-            st.session_state.last_df.to_csv(path, index=False)
-            add_assistant_message(conv_id, f"📤 Exported {len(st.session_state.last_df)} rows → `{path}`", store=store)
+            last_df.to_csv(path, index=False)
+            add_assistant_message(conv_id, f"📤 Exported {len(last_df):,} rows → `{path}`", store=store)
         else:
             add_assistant_message(conv_id, "No results to export. Run a query first.", store=store)
 
@@ -652,11 +816,122 @@ def _handle_llm_query(prompt: str, conv_id: str, store: ConversationStore, llm_c
                 st.error(f"Error: {e}")
                 add_assistant_message(conv_id, f"❌ Error: {e}", store=store)
 
-        if st.session_state.last_df is not None:
+        last_df, last_sql = _get_last(conv_id)
+        if last_df is not None:
             with st.expander("📊 Results & Charts", expanded=True):
-                st.dataframe(st.session_state.last_df, use_container_width=True, height=250)
-                render_dataframe_toolbar(st.session_state.last_df, st.session_state.last_sql)
-                render_chart_controls(st.session_state.last_df, conv_id)
+                st.dataframe(last_df, use_container_width=True, height=250)
+                render_dataframe_toolbar(last_df, last_sql)
+                render_chart_controls(last_df, conv_id)
+
+
+def _render_empty_state():
+    """Render the empty-state CTA: load samples or upload a file."""
+    st.markdown(
+        """<div style="text-align:center; padding: 40px 20px; max-width: 600px; margin: 0 auto;">
+        <h2 style="margin-bottom: 8px;">Get started in one click</h2>
+        <p style="color:#94a3b8; margin-bottom: 24px;">Try the app instantly with sample data, or load your own.</p>
+        </div>""",
+        unsafe_allow_html=True,
+    )
+    cols = st.columns(3)
+    with cols[0]:
+        if st.button("📦 Load All Samples", type="primary", use_container_width=True, key="load_all_samples"):
+            with st.spinner("Loading samples..."):
+                ok = _load_samples()
+            if ok:
+                st.toast("✅ Loaded 3 sample datasets", icon="📊")
+                st.rerun()
+            else:
+                st.error("Failed to load samples")
+    with cols[1]:
+        with st.popover("📂 Load Single Sample", use_container_width=True):
+            for label in SAMPLE_DATASETS:
+                if st.button(label, key=f"sample_{label}", use_container_width=True):
+                    with st.spinner(f"Loading {label}..."):
+                        ok = _load_single_sample(label)
+                    if ok:
+                        st.toast(f"✅ Loaded {label}", icon="✅")
+                        st.rerun()
+    with cols[2]:
+        with st.popover("📤 Upload File", use_container_width=True):
+            uploaded = st.file_uploader("CSV or Parquet", type=["csv", "parquet", "pq"], key="empty_state_upload")
+            if uploaded is not None:
+                try:
+                    if uploaded.name.endswith(".csv"):
+                        df = pd.read_csv(uploaded)
+                    else:
+                        df = pd.read_parquet(uploaded)
+                    engine = st.session_state.sql_executor._engines.get("_local")
+                    if engine:
+                        tname = re.sub(r"[^a-zA-Z0-9_]", "", Path(uploaded.name).stem) or "uploaded"
+                        df.to_sql(tname, engine, if_exists="replace", index=False)
+                        _set_last(df, f"SELECT * FROM {tname}", conv_id)
+                        _refresh_local_schema()
+                        pii = has_pii([{"name": c} for c in df.columns])
+                        pii_warn = ""
+                        if pii:
+                            pii_warn = f"\n\n⚠️ **PII detected:** {', '.join(f'`{c}`' for c in pii)}"
+                        add_assistant_message(
+                            conv_id,
+                            f"📂 Loaded **{uploaded.name}** → `{tname}`  \n**{len(df):,}** rows × **{len(df.columns)}** columns{pii_warn}",
+                            store=st.session_state.store,
+                        )
+                        st.toast(f"✅ Loaded → {tname}", icon="📂")
+                        st.rerun()
+                except Exception as e:
+                    st.error(f"Failed: {e}")
+
+    st.markdown("---")
+    st.markdown("**Or jump right in:**")
+    example_prompts = [
+        "📊 Show me a summary of the data",
+        "🔍 What tables are available?",
+        "📈 Show trends by month",
+        "🏆 Find the top 10 by revenue",
+    ]
+    pcols = st.columns(2)
+    for i, p in enumerate(example_prompts):
+        with pcols[i % 2]:
+            if st.button(p, use_container_width=True, key=f"ex_{i}"):
+                st.session_state["pending_prompt"] = p.split(" ", 1)[1] if " " in p else p
+                st.rerun()
+
+
+def _render_followup_chips(df: pd.DataFrame, sql: str, conv_id: str = ""):
+    """Show suggested follow-up chips below latest result."""
+    if df is None or df.empty:
+        return
+    suggestions = suggest_followups(df)
+    if not suggestions:
+        return
+    import hashlib
+    st.markdown("**💡 Suggested next:**")
+    cols = st.columns(len(suggestions))
+    for i, sug in enumerate(suggestions):
+        with cols[i]:
+            stable = hashlib.md5(f"{conv_id}:{sql}:{sug}".encode()).hexdigest()[:8]
+            if st.button(sug, key=f"followup_{stable}", use_container_width=True):
+                st.session_state["pending_prompt"] = sug
+                st.rerun()
+
+
+def _render_query_history(conv_id: str):
+    """Render a compact history dropdown above the chat input."""
+    history = st.session_state.get("query_history", {}).get(conv_id, [])
+    if not history:
+        return
+    import hashlib
+    with st.expander(f"📜 Recent queries ({len(history)})", expanded=False):
+        for i, sql in enumerate(history[:10]):
+            label = sql.replace("\n", " ")[:70] + ("..." if len(sql) > 70 else "")
+            cols = st.columns([6, 1])
+            with cols[0]:
+                st.code(label, language="sql")
+            with cols[1]:
+                stable = hashlib.md5(f"{conv_id}:{sql}".encode()).hexdigest()[:8]
+                if st.button("▶", key=f"hist_{stable}", help="Re-run this query"):
+                    st.session_state["pending_prompt"] = f"/sql {sql}"
+                    st.rerun()
 
 
 def main():
@@ -684,9 +959,22 @@ def main():
             unsafe_allow_html=True,
         )
 
-    display_conversation(conv_id, store)
+    msgs = store.get_messages(conv_id)
+    has_user_msgs = any(m.role == MessageRole.user for m in msgs)
+    if not has_user_msgs:
+        _render_empty_state()
+    else:
+        display_conversation(conv_id, store)
 
-    prompt = st.chat_input("Ask about your data or type / to run a command...")
+    _render_query_history(conv_id)
+
+    pending = st.session_state.pop("pending_prompt", None)
+    prompt = st.chat_input(
+        "Ask about your data or type / to run a command...",
+        key=f"chat_input_{conv_id}",
+    )
+    if pending and not prompt:
+        prompt = pending
     if prompt:
         handle_prompt(prompt, conv_id, store, llm_config)
 
@@ -697,9 +985,11 @@ def main():
                 st.session_state.cancel_requested = True
                 st.rerun()
 
-    if st.session_state.last_df is not None:
+    last_df, last_sql = _get_last(conv_id)
+    if last_df is not None:
         with st.expander("📊 Latest Results", expanded=False):
-            st.dataframe(st.session_state.last_df, use_container_width=True, height=200)
+            st.dataframe(last_df, use_container_width=True, height=200)
+            _render_followup_chips(last_df, last_sql or "", conv_id)
 
     render_jobs_panel(store)
 

@@ -52,12 +52,21 @@ def render_message(msg: Message, store: ConversationStore):
                     df = pd.DataFrame(result.get("rows", []))
                     if not df.empty:
                         st.dataframe(df, use_container_width=True)
-                        st.caption(f"{result.get('row_count', 0)} rows × {len(result.get('columns', []))} columns")
+                        row_count = result.get('row_count', 0)
+                        col_count = len(result.get('columns', []))
+                        st.caption(f"{row_count:,} rows × {col_count} columns")
+                        try:
+                            from query_desk.data.suggestions import has_pii
+                            pii = has_pii([{"name": c} for c in df.columns])
+                            if pii:
+                                st.warning(f"🔒 PII columns in result: {', '.join(f'`{c}`' for c in pii)}")
+                        except Exception:
+                            pass
                 elif isinstance(result, dict) and "chart_json" in result:
                     fig = pio.from_json(json.dumps(result["chart_json"]))
                     st.plotly_chart(fig, use_container_width=True)
                 elif isinstance(result, dict) and "error" in result:
-                    st.error(result["error"])
+                    st.error(f"❌ {result['error']}")
                 elif isinstance(result, dict) and "summary" in result:
                     st.info(result["summary"])
                 elif isinstance(result, dict) and "tables" in result:
@@ -68,7 +77,8 @@ def render_message(msg: Message, store: ConversationStore):
                 elif isinstance(result, dict) and "info" in result:
                     st.info(result["info"])
                 else:
-                    st.json(result)
+                    with st.expander("Tool result", expanded=False):
+                        st.json(result)
             except (json.JSONDecodeError, ValueError):
                 st.text(msg.content)
 

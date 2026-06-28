@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import re
 import uuid
+from pathlib import Path
 from typing import Any
 
+import pandas as pd
 import streamlit as st
 
 from query_desk.db import ConversationStore
@@ -72,7 +75,7 @@ def _render_llm_settings() -> LLMProviderConfig:
             _test_llm_connection(config)
 
     config.temperature = st.slider("Temperature", 0.0, 2.0, 0.3, 0.1, key="llm_temp")
-    config.max_tokens = st.slider("Max Tokens", 256, 1000000, 4096, 1024, key="llm_max_tokens")
+    config.max_tokens = st.slider("Max Tokens", 256, 32768, 4096, 256, key="llm_max_tokens")
 
     st.divider()
     return config
@@ -83,6 +86,14 @@ def _get_ollama_models() -> list[str]:
         import ollama
         resp = ollama.Client().list()
         return [m.model for m in getattr(resp, "models", [])]
+    except Exception:
+        return []
+
+
+def _pii_columns(df) -> list[str]:
+    try:
+        from query_desk.data.suggestions import has_pii
+        return has_pii([{"name": c} for c in df.columns])
     except Exception:
         return []
 
@@ -174,7 +185,39 @@ def _render_conversations(store: ConversationStore):
 def _render_connections(store: ConversationStore):
     st.markdown('<div class="sidebar-section">Connections</div>', unsafe_allow_html=True)
 
-    with st.expander("➕ Add Database", expanded=False):
+    with st.expander("📤 Quick Upload (CSV/Parquet)", expanded=False):
+        st.caption("Drop a file to load into the local DuckDB engine.")
+        quick_file = st.file_uploader(
+            "File",
+            type=["csv", "parquet", "pq"],
+            key="quick_upload",
+            label_visibility="collapsed",
+        )
+        if quick_file is not None:
+            try:
+                if quick_file.name.endswith(".csv"):
+                    df = pd.read_csv(quick_file)
+                else:
+                    df = pd.read_parquet(quick_file)
+                tname = re.sub(r"[^a-zA-Z0-9_]", "", Path(quick_file.name).stem) or "uploaded"
+                engine = st.session_state.sql_executor._engines.get("_local")
+                if engine:
+                    df.to_sql(tname, engine, if_exists="replace", index=False)
+                    cid = st.session_state.current_conversation_id
+                    from query_desk.app import _set_last, _refresh_local_schema
+                    _set_last(df, f"SELECT * FROM {tname}", cid)
+                    _refresh_local_schema()
+                    pii = _pii_columns(df)
+                    pii_warn = ""
+                    if pii:
+                        pii_warn = f"\n\n⚠️ **PII detected:** {', '.join(f'`{c}`' for c in pii)}"
+                    st.success(f"✅ Loaded → `{tname}` ({len(df):,} rows){pii_warn}")
+                    st.session_state["pending_prompt"] = f"Show me a summary of {tname}"
+                    st.rerun()
+            except Exception as e:
+                st.error(f"Failed: {e}")
+
+    with st.expander("➕ Add Database Connection", expanded=False):
         conn_name = st.text_input("Connection Name", key="conn_name", placeholder="e.g. production, analytics")
         dialect = st.selectbox(
             "Database Type",

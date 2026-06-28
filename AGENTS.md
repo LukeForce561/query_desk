@@ -10,6 +10,9 @@ query_desk/
 ├── db.py               # ConversationStore (DuckDB persistence)
 ├── models.py           # Pydantic models (Conversation, Message, Connection, etc.)
 ├── __main__.py         # CLI entry point (querydesk command)
+├── data/
+│   ├── samples.py              # Sample datasets (sales_orders, customers, web_events)
+│   └── suggestions.py          # Follow-up suggestions, PII detection, error hints
 ├── llm/
 │   ├── base.py                  # Abstract LLMProvider interface
 │   ├── ollama_provider.py       # Ollama (local) provider
@@ -17,7 +20,7 @@ query_desk/
 ├── tools/
 │   ├── connection_manager.py    # SQLAlchemy connection testing
 │   ├── sql_executor.py          # Multi-dialect SQL execution
-│   ├── schema_discovery.py      # Introspect DB schemas
+│   ├── schema_discovery.py      # Introspect DB schemas (accepts pre-built engine)
 │   └── agent_router.py          # Tool dispatch (run_sql, generate_chart, etc.)
 ├── viz/
 │   └── recommender.py           # Heuristic chart recommendation (Plotly)
@@ -25,25 +28,27 @@ query_desk/
 │   └── job_manager.py           # APScheduler background jobs
 └── ui/
     ├── styles.py                # Dark theme CSS injection
-    ├── sidebar.py               # Sidebar: connections, LLM settings, jobs
-    └── chat.py                  # Message rendering (bubbles, code, tool calls)
+    ├── sidebar.py               # Sidebar: connections, LLM settings, jobs, quick upload
+    └── chat.py                  # Message rendering (bubbles, code, tool calls, PII warnings)
 ```
 
 ## Key Files
 
 | File | Purpose |
 |------|---------|
-| `app.py` | Main Streamlit app. `handle_prompt()` routes user input. `_handle_llm_query()` streams LLM + processes tool calls. |
+| `app.py` | Main Streamlit app. `handle_prompt()` routes user input. `_handle_llm_query()` streams LLM + processes tool calls. Empty-state CTA, follow-up chips, query history, sample loaders. |
 | `db.py` | `ConversationStore` — DuckDB-backed CRUD for conversations, messages, connections, charts, jobs. |
+| `data/samples.py` | 3 demo datasets (sales_orders 1436 rows, customers 150 rows, web_events 315 rows) generated deterministically. |
+| `data/suggestions.py` | `suggest_followups()`, `has_pii()` (word-boundary regex), `explain_error()` (multi-dialect). |
 | `llm/ollama_provider.py` | Local Ollama via `ollama` Python client. Auto-detects installed models. |
 | `llm/openai_compatible.py` | OpenAI, Anthropic, Groq, or any OpenAI-compatible endpoint. |
 | `tools/agent_router.py` | `AgentRouter` with `get_tool_definitions()` and `execute_tool()`. Parses `<function=name>{json}</function>` from LLM output. |
 | `tools/sql_executor.py` | `SQLExecutor` — wraps SQLAlchemy engines. `register_engine()`, `execute()`, `execute_to_df()`. |
-| `tools/schema_discovery.py` | `discover_schema()` — introspects table names, columns, types, row counts. |
+| `tools/schema_discovery.py` | `discover_schema(connection_string, dialect, engine=None)` — introspects table names, columns, types, row counts. **Reuses pre-built engine when given** to avoid DuckDB file locks. |
 | `viz/recommender.py` | `recommend_chart()` — heuristic: temporal→line, cat→bar/pie, 2 numeric→scatter, 1→histogram. |
 | `ui/styles.py` | Dark theme CSS (Slate/Indigo palette). |
-| `ui/sidebar.py` | Sidebar: LLM provider selection, conversation list, connection management. |
-| `ui/chat.py` | Renders chat bubbles, code blocks, dataframes, tool call badges. |
+| `ui/sidebar.py` | Sidebar: LLM provider selection, conversation list, connection management, Quick Upload expander. |
+| `ui/chat.py` | Renders chat bubbles, code blocks, dataframes, tool call badges, PII warnings. |
 
 ## Data Flow
 1. User types prompt → `handle_prompt()` → `add_user_message()`
@@ -77,7 +82,20 @@ Also supports `{tool: "name", params: {}}` JSON blocks.
 - Default: Ollama (local), auto-detect models via `ollama.list()`
 - Remote: OpenAI, Anthropic, Groq, Gemini, Custom — configurable base URL + API key
 - Test button runs 1-token completion to verify connectivity
-- Temperature slider (0.0–2.0), Max Tokens slider (256–16384)
+- Temperature slider (0.0–2.0), Max Tokens slider (256–32768)
+
+## UX Features
+- **Empty state CTA**: 3 buttons — Load All Samples, Load Single (popover), Upload File
+- **Sample data**: 3 deterministic datasets (sales_orders 1436 rows, customers 150 rows, web_events 315 rows) loadable in one click
+- **Follow-up chips**: After every query result, 3–4 contextual suggestions ("Filter where region = 'West'", "Rank by revenue")
+- **Query history**: Per-conversation scrollback with one-click re-run
+- **Smart SQL errors**: Multi-dialect error hints ("Table not found" → suggests `list_tables`)
+- **PII detection**: Word-boundary regex on column names; banners shown on result and during `/load`
+- **Per-conversation state**: `last_df`, `last_sql`, `query_history` keyed by `conv_id` (no cross-conv leaks)
+- **Persistent DuckDB**: `_local` engine is file-based (`~/.querydesk/local_cache.duckdb`); loaded data survives restart
+- **Cancel button**: Visible during streaming AND synthesis; safe to click without race
+- **SQL editor**: Edit any past query, pick connection, re-run
+- **Schema engine reuse**: `discover_schema()` accepts pre-built engine to avoid DuckDB file-lock conflicts
 
 ## Viz Recommendation Logic
 `recommend_chart(df)` → heuristics in order:

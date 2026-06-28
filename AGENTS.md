@@ -79,12 +79,14 @@ Also supports `{tool: "name", params: {}}` JSON blocks.
 4. System prompt includes schema for LLM context
 
 ## LLM Provider Config
-- **Multi-model registry** (DB-backed): users can save any number of models (Ollama, OpenAI, Anthropic, Groq, Together, DeepSeek, OpenRouter, Gemini, Custom) and switch the active one in 1 click
+- **Sidebar split into two sections**: 🦙 Local (Ollama) primary, ☁️ Cloud APIs secondary
+- **Multi-model registry** (DB-backed): users can save any number of models and switch the active one in 1 click
+- **Ollama section auto-detects installed models** via `ollama.list()` and shows one-click ➕ to save each, plus a "Save all" button for bulk add
+- **Ollama status**: shows "✓ Running · N model(s) installed"; if Ollama isn't running, offers a manual model-name entry form
 - Each saved model has: name, provider_type, base_url, api_key, model, temperature, max_tokens
-- API key masked by default with "Show API key" toggle; never logged
-- One-click Ollama auto-add if `ollama list` returns installed models
-- Active model name shown in chat header during streaming ("🤖 {model name} thinking…")
-- Test button per model runs 1-token completion to verify connectivity
+- API key masked by default with "Show key" toggle; never logged
+- Active model name shown at the top of the sidebar ("● name") and in chat header ("🤖 {model name} thinking…")
+- Edit / Test / Delete actions per row (✏️ / 🔗 / 🗑️)
 - `_is_llm_configured()` accepts either `LLMProviderConfig` or `LLMModel`
 
 ## UX Features

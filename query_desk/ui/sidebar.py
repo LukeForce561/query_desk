@@ -15,7 +15,6 @@ from query_desk.tools.schema_discovery import discover_schema
 
 
 _PROVIDER_PRESETS = {
-    "Ollama (local)": {"base_url": "", "model": "", "provider_type": "ollama"},
     "OpenAI": {"base_url": "https://api.openai.com/v1", "model": "gpt-4o", "provider_type": "openai_compatible"},
     "Anthropic": {"base_url": "https://api.anthropic.com/v1", "model": "claude-sonnet-4-20250514", "provider_type": "anthropic"},
     "Groq": {"base_url": "https://api.groq.com/openai/v1", "model": "llama-3.3-70b-versatile", "provider_type": "openai_compatible"},
@@ -42,216 +41,272 @@ def render_sidebar(store: ConversationStore) -> LLMModel | None:
 
 
 def _render_llm_settings(store: ConversationStore) -> LLMModel | None:
+    """Two-section LLM UI: Local (Ollama) primary, Cloud secondary."""
     st.markdown('<div class="sidebar-section">AI Model</div>', unsafe_allow_html=True)
-
-    models = store.list_llm_models()
-    active = next((m for m in models if m.is_active), None)
-
-    if models:
-        _render_model_list(store, models, active)
-    else:
-        st.caption("No models configured yet — add one below ↓")
-        ollama_models = _get_ollama_models()
-        if ollama_models:
-            if st.button(f"➕ Add local Ollama model ({ollama_models[0]})", use_container_width=True, key="auto_add_ollama"):
-                new = LLMModel(
-                    name=f"Local: {ollama_models[0]}",
-                    provider_type="ollama",
-                    model=ollama_models[0],
-                )
-                store.add_llm_model(new)
-                store.set_active_llm_model(new.id)
-                st.toast(f"✅ Added {new.name}", icon="➕")
-                st.rerun()
-
-    with st.expander("➕ Add / Edit Model", expanded=not models):
-        _render_model_form(store, editing=st.session_state.pop("edit_model", None))
 
     active = store.get_active_llm_model()
     if active:
-        st.caption(f"Active: **{active.name}** ({active.provider_type})")
+        st.markdown(
+            f"<div style='background:#1e293b;border:1px solid #6366f1;border-radius:8px;"
+            f"padding:6px 10px;margin-bottom:8px;font-size:12px;'>"
+            f"<span style='color:#10b981;'>●</span> <b>{active.name}</b><br>"
+            f"<span style='color:#94a3b8;font-size:11px;'>{active.provider_type} · {active.model or '(no model)'}</span>"
+            f"</div>",
+            unsafe_allow_html=True,
+        )
     else:
-        st.caption("No active model — add one above ↑")
+        st.markdown(
+            "<div style='background:#1e293b;border:1px solid #334155;border-radius:8px;"
+            "padding:6px 10px;margin-bottom:8px;font-size:12px;color:#94a3b8;'>"
+            "⚪ No active model — pick one below"
+            "</div>",
+            unsafe_allow_html=True,
+        )
+
+    editing = st.session_state.pop("edit_model", None)
+    _render_ollama_section(store, active, editing)
+    _render_cloud_section(store, active, editing)
 
     st.divider()
     return active
 
 
-def _render_model_list(store: ConversationStore, models: list[LLMModel], active: LLMModel | None):
-    for m in models:
-        is_active = active is not None and m.id == active.id
-        cols = st.columns([5, 1, 1, 1])
-        with cols[0]:
-            badge = "🟢" if is_active else "⚪"
-            label = f"{badge} **{m.name}**  \n`{m.provider_type}` · {m.model or '(no model)'}"
-            if st.button(label, key=f"sel_model_{m.id}", use_container_width=True, type="primary" if is_active else "secondary"):
-                store.set_active_llm_model(m.id)
-                st.toast(f"✅ Active model: {m.name}", icon="🟢")
-                st.rerun()
-        with cols[1]:
-            if st.button("✏️", key=f"edit_model_btn_{m.id}", help="Edit"):
-                st.session_state["edit_model"] = m
-                st.rerun()
-        with cols[2]:
-            test_label = "🔗"
-            if st.button(test_label, key=f"test_model_{m.id}", help="Test connection"):
-                _test_llm_connection(m)
-        with cols[3]:
-            if st.button("🗑️", key=f"del_model_{m.id}", help="Delete"):
-                store.delete_llm_model(m.id)
-                st.toast(f"Removed {m.name}", icon="🗑️")
-                st.rerun()
+def _render_ollama_section(store: ConversationStore, active: LLMModel | None, editing: LLMModel | None = None):
+    """Ollama is the local-first path — show it prominently."""
+    with st.expander("🦙 Local (Ollama)", expanded=True):
+        if editing and editing.provider_type == "ollama":
+            st.markdown(f"**Editing: {editing.name}**")
+            with st.form(f"ollama_edit_form_{editing.id}"):
+                new_name = st.text_input("Display name", value=editing.name, key=f"ollama_edit_name_{editing.id}")
+                local_models = _get_ollama_models()
+                if local_models and editing.model in local_models:
+                    cur_idx = local_models.index(editing.model)
+                    new_model = st.selectbox("Model", local_models, index=cur_idx, key=f"ollama_edit_model_{editing.id}")
+                else:
+                    new_model = st.text_input("Model", value=editing.model or "", key=f"ollama_edit_model_{editing.id}")
+                cols = st.columns(2)
+                with cols[0]:
+                    new_temp = st.slider("Temp", 0.0, 2.0, editing.temperature, 0.1, key=f"ollama_edit_temp_{editing.id}")
+                with cols[1]:
+                    new_tok = st.slider("Max tok", 256, 32768, editing.max_tokens, 256, key=f"ollama_edit_tok_{editing.id}")
+                btn_cols = st.columns(2)
+                with btn_cols[0]:
+                    if st.form_submit_button("💾 Save", use_container_width=True):
+                        if not new_name.strip() or not new_model.strip():
+                            st.error("Name and model are required")
+                        else:
+                            updated = LLMModel(
+                                id=editing.id,
+                                name=new_name.strip(),
+                                provider_type="ollama",
+                                model=new_model.strip(),
+                                temperature=new_temp,
+                                max_tokens=new_tok,
+                            )
+                            store.update_llm_model(updated)
+                            st.success(f"✅ Updated {updated.name}")
+                with btn_cols[1]:
+                    if st.form_submit_button("✕ Cancel", use_container_width=True):
+                        st.rerun()
+            return
+
+        try:
+            import ollama
+            resp = ollama.Client().list()
+            available = [m.model for m in getattr(resp, "models", [])]
+            ollama_running = True
+        except Exception:
+            available = []
+            ollama_running = False
+
+        if not ollama_running:
+            st.error("Ollama not running")
+            st.caption("Start it with: `ollama serve`")
+            with st.form("manual_ollama_form", clear_on_submit=True):
+                st.caption("Or enter a model name manually:")
+                manual_name = st.text_input("Model", placeholder="llama3.2", key="manual_ollama_model")
+                if st.form_submit_button("➕ Add", use_container_width=True):
+                    if manual_name.strip():
+                        _add_ollama_model(store, manual_name.strip())
+                        st.rerun()
+            return
+
+        saved = {m.model: m for m in store.list_llm_models() if m.provider_type == "ollama"}
+        st.caption(f"✓ Running · {len(available)} model(s) installed")
+
+        if st.button("🔄 Refresh", use_container_width=True, key="ollama_refresh"):
+            st.rerun()
+
+        unsaved = [m for m in available if m not in saved]
+        if unsaved:
+            st.markdown("**Available to add:**")
+            for m in unsaved[:8]:
+                cols = st.columns([5, 1])
+                with cols[0]:
+                    st.markdown(f"<div style='font-size:12px;color:#cbd5e1;'>📦 {m}</div>", unsafe_allow_html=True)
+                with cols[1]:
+                    if st.button("➕", key=f"add_ollama_{m}", help=f"Save {m}"):
+                        _add_ollama_model(store, m)
+                        st.rerun()
+            if len(unsaved) > 8:
+                st.caption(f"+ {len(unsaved) - 8} more — refresh to see all")
+            if len(unsaved) > 1:
+                if st.button(f"➕ Save all {len(unsaved)} models", use_container_width=True, key="save_all_ollama"):
+                    for m in unsaved:
+                        _add_ollama_model(store, m, toast=False)
+                    st.toast(f"✅ Saved {len(unsaved)} Ollama models", icon="➕")
+                    st.rerun()
+
+        if saved:
+            st.markdown("**Saved:**")
+            for m in saved.values():
+                _render_model_row(store, m, active)
 
 
-def _render_model_form(store: ConversationStore, editing: LLMModel | None = None):
+def _add_ollama_model(store: ConversationStore, model_name: str, toast: bool = True):
+    name = f"🦙 {model_name}"
+    new = LLMModel(name=name, provider_type="ollama", model=model_name)
+    store.add_llm_model(new)
+    if not store.get_active_llm_model():
+        store.set_active_llm_model(new.id)
+    if toast:
+        st.toast(f"✅ Added {name}", icon="🦙")
+
+
+def _render_cloud_section(store: ConversationStore, active: LLMModel | None, editing: LLMModel | None = None):
+    """Cloud APIs (OpenAI, Anthropic, etc.) — secondary, with their own form."""
+    saved_cloud = [m for m in store.list_llm_models() if m.provider_type != "ollama"]
+
+    with st.expander(f"☁️ Cloud APIs ({len(saved_cloud)})", expanded=bool(saved_cloud) or (editing is not None and editing.provider_type != "ollama")):
+        if saved_cloud:
+            for m in saved_cloud:
+                _render_model_row(store, m, active)
+
+        st.markdown("---")
+
+        if editing and editing.provider_type != "ollama":
+            st.markdown(f"**Editing: {editing.name}**")
+            with st.form(f"cloud_edit_form_{editing.id}"):
+                _render_cloud_form_body(store, editing=editing)
+        else:
+            st.caption("Add a cloud model:")
+            with st.form("cloud_add_form", clear_on_submit=False):
+                _render_cloud_form_body(store)
+
+
+def _render_cloud_form_body(store: ConversationStore, editing: LLMModel | None = None):
+    """Shared body for cloud form: preset, URL/key overrides, model, temp/tokens."""
+    is_edit = editing is not None
     preset_names = list(_PROVIDER_PRESETS.keys())
-    if editing is None:
-        st.markdown("**Add a new model**")
-        editing = LLMModel(
-            name="",
-            provider_type="openai_compatible",
-            model="",
-            base_url="",
-        )
-        is_edit = False
-    else:
-        st.markdown(f"**Edit: {editing.name}**")
-        is_edit = True
-
-    name = st.text_input(
-        "Display name",
-        value=editing.name,
-        key=f"model_name_{editing.id}",
-        placeholder="e.g. Claude Sonnet (prod)",
-    )
-
-    current_provider = editing.provider_type
-    if current_provider == "ollama":
-        default_idx = 0
-    else:
+    if is_edit:
         for i, p in enumerate(preset_names):
-            if _PROVIDER_PRESETS[p]["provider_type"] == current_provider and _PROVIDER_PRESETS[p]["model"] == editing.model:
+            if _PROVIDER_PRESETS[p]["provider_type"] == editing.provider_type and _PROVIDER_PRESETS[p]["model"] == editing.model:
                 default_idx = i
                 break
         else:
             default_idx = preset_names.index("Custom")
+    else:
+        default_idx = 0
 
-    preset = st.selectbox(
-        "Preset",
-        preset_names,
-        index=default_idx,
-        key=f"model_preset_{editing.id}",
-    )
+    preset = st.selectbox("Provider", preset_names, index=default_idx, key=f"cloud_preset_{editing.id if editing else 'new'}")
     preset_cfg = _PROVIDER_PRESETS[preset]
 
-    if preset == "Custom":
-        base_url = st.text_input(
-            "Base URL",
-            value=editing.base_url or "",
-            key=f"model_base_{editing.id}",
-            placeholder="https://api.example.com/v1",
-        )
-        model_name = st.text_input(
-            "Model name",
-            value=editing.model or "",
-            key=f"model_model_{editing.id}",
-            placeholder="gpt-4o, claude-3-5-sonnet, …",
-        )
-    elif preset == "Ollama (local)":
-        base_url = ""
-        local_models = _get_ollama_models()
-        if local_models:
-            cur_idx = local_models.index(editing.model) if editing.model in local_models else 0
-            model_name = st.selectbox("Model", local_models, index=cur_idx, key=f"model_model_{editing.id}")
-        else:
-            st.warning("No Ollama models detected. Run `ollama pull llama3.2` first.")
-            model_name = st.text_input(
-                "Model name",
-                value=editing.model or "",
-                key=f"model_model_{editing.id}",
-                placeholder="llama3.2",
-            )
-    else:
-        base_url = st.text_input(
-            "Base URL",
-            value=editing.base_url or preset_cfg["base_url"],
-            key=f"model_base_{editing.id}",
-        )
-        model_name = st.text_input(
-            "Model name",
-            value=editing.model or preset_cfg["model"],
-            key=f"model_model_{editing.id}",
-        )
+    base_url = st.text_input(
+        "Base URL",
+        value=(editing.base_url if editing else "") or preset_cfg["base_url"],
+        key=f"cloud_url_{editing.id if editing else 'new'}",
+        placeholder="https://api.example.com/v1",
+    )
 
-    if preset == "Ollama (local)":
-        provider_type = "ollama"
-    else:
-        provider_type = preset_cfg["provider_type"]
+    model_name = st.text_input(
+        "Model",
+        value=(editing.model if editing else "") or preset_cfg["model"],
+        key=f"cloud_model_{editing.id if editing else 'new'}",
+        placeholder="gpt-4o, claude-3-5-sonnet, …",
+    )
 
-    if provider_type != "ollama":
-        existing_key = editing.api_key or ""
-        masked = "•" * min(len(existing_key), 16) if existing_key else ""
-        show_key = st.checkbox("Show API key", value=False, key=f"model_showkey_{editing.id}")
-        new_key = st.text_input(
-            "API key",
-            value=(existing_key if show_key else masked),
-            type="default" if show_key else "password",
-            key=f"model_key_{editing.id}",
-            placeholder="sk-…",
-            help="Stored locally only (DuckDB at ~/.querydesk/store.duckdb).",
-        )
-        if not show_key and masked and new_key == masked:
-            api_key = existing_key
-        else:
-            api_key = new_key
-    else:
-        api_key = None
+    existing_key = (editing.api_key if editing else "") or ""
+    masked = "•" * min(len(existing_key), 16) if existing_key else ""
+    show_key = st.checkbox("Show key", value=False, key=f"cloud_showkey_{editing.id if editing else 'new'}")
+    api_key = st.text_input(
+        "API key",
+        value=(existing_key if show_key else masked),
+        type="default" if show_key else "password",
+        key=f"cloud_key_{editing.id if editing else 'new'}",
+        placeholder="sk-…",
+        help="Stored locally only (DuckDB at ~/.querydesk/store.duckdb).",
+    )
+    if not show_key and masked and api_key == masked:
+        api_key = existing_key
 
-    temp_col, tok_col = st.columns(2)
-    with temp_col:
-        temperature = st.slider("Temp", 0.0, 2.0, editing.temperature, 0.1, key=f"model_temp_{editing.id}")
-    with tok_col:
-        max_tokens = st.slider("Max tok", 256, 32768, editing.max_tokens, 256, key=f"model_tok_{editing.id}")
+    cols = st.columns(2)
+    with cols[0]:
+        temperature = st.slider("Temp", 0.0, 2.0, editing.temperature if editing else 0.3, 0.1, key=f"cloud_temp_{editing.id if editing else 'new'}")
+    with cols[1]:
+        max_tokens = st.slider("Max tok", 256, 32768, editing.max_tokens if editing else 4096, 256, key=f"cloud_tok_{editing.id if editing else 'new'}")
 
-    btn_cols = st.columns([1, 1, 2])
+    btn_cols = st.columns([1, 1])
     with btn_cols[0]:
-        if st.button("💾 Save" if is_edit else "➕ Add", use_container_width=True, key=f"save_model_{editing.id}"):
-            if not name.strip():
-                st.error("Display name is required")
-            elif not model_name.strip():
+        if st.form_submit_button("💾 Save" if is_edit else "➕ Add", use_container_width=True):
+            display_name = f"{preset}: {model_name}" if not is_edit else (editing.name or f"{preset}: {model_name}")
+            if not model_name.strip():
                 st.error("Model name is required")
-            elif provider_type != "ollama" and not (api_key or "").strip():
-                st.error("API key is required for this provider")
+            elif not (api_key or "").strip():
+                st.error("API key is required")
             else:
                 new = LLMModel(
                     id=editing.id if is_edit else str(uuid.uuid4()),
-                    name=name.strip(),
-                    provider_type=provider_type,
-                    api_key=api_key if provider_type != "ollama" else None,
-                    base_url=base_url if provider_type != "ollama" else None,
+                    name=display_name.strip(),
+                    provider_type=preset_cfg["provider_type"],
+                    api_key=api_key,
+                    base_url=base_url,
                     model=model_name.strip(),
                     temperature=temperature,
                     max_tokens=max_tokens,
                 )
                 if is_edit:
                     store.update_llm_model(new)
-                    st.toast(f"✅ Updated {new.name}", icon="💾")
+                    st.success(f"✅ Updated {new.name}")
                 else:
                     store.add_llm_model(new)
                     if not store.get_active_llm_model():
                         store.set_active_llm_model(new.id)
-                    st.toast(f"✅ Added {new.name}", icon="➕")
-                if "edit_model" in st.session_state:
-                    del st.session_state["edit_model"]
-                st.rerun()
+                    st.success(f"✅ Added {new.name}")
     with btn_cols[1]:
-        if is_edit and st.button("✕ Cancel", use_container_width=True, key=f"cancel_edit_{editing.id}"):
+        if is_edit and st.form_submit_button("✕ Cancel", use_container_width=True):
             if "edit_model" in st.session_state:
                 del st.session_state["edit_model"]
             st.rerun()
-    with btn_cols[2]:
-        if is_edit:
-            st.caption("Edits apply to next request.")
+
+
+def _render_model_row(store: ConversationStore, m: LLMModel, active: LLMModel | None):
+    is_active = active is not None and m.id == active.id
+    cols = st.columns([5, 1, 1, 1])
+    with cols[0]:
+        badge = "🟢" if is_active else "⚪"
+        icon = "🦙" if m.provider_type == "ollama" else "☁️"
+        if st.button(
+            f"{badge} {icon} **{m.name}**",
+            key=f"sel_model_{m.id}",
+            use_container_width=True,
+            type="primary" if is_active else "secondary",
+            help=f"{m.provider_type} · {m.model or '(no model)'}",
+        ):
+            store.set_active_llm_model(m.id)
+            st.toast(f"✅ Active: {m.name}", icon="🟢")
+            st.rerun()
+    with cols[1]:
+        if st.button("✏️", key=f"edit_model_btn_{m.id}", help="Edit"):
+            st.session_state["edit_model"] = m
+            st.rerun()
+    with cols[2]:
+        if st.button("🔗", key=f"test_model_{m.id}", help="Test"):
+            _test_llm_connection(m)
+    with cols[3]:
+        if st.button("🗑️", key=f"del_model_{m.id}", help="Delete"):
+            store.delete_llm_model(m.id)
+            st.toast(f"Removed {m.name}", icon="🗑️")
+            st.rerun()
 
 
 def _get_ollama_models() -> list[str]:

@@ -13,6 +13,7 @@ from query_desk.models import (
     ChartGallery,
     Connection,
     Conversation,
+    LLMModel,
     Message,
     MessageRole,
     ToolCall,
@@ -83,6 +84,21 @@ class ConversationStore:
                 rest_url TEXT,
                 enabled BOOLEAN DEFAULT true,
                 created_at TIMESTAMP DEFAULT now()
+            )
+        """)
+        self._conn.execute("""
+            CREATE TABLE IF NOT EXISTS llm_models (
+                id TEXT PRIMARY KEY,
+                name TEXT UNIQUE NOT NULL,
+                provider_type TEXT NOT NULL,
+                api_key TEXT,
+                base_url TEXT,
+                model TEXT NOT NULL,
+                temperature DOUBLE DEFAULT 0.3,
+                max_tokens INTEGER DEFAULT 4096,
+                is_active BOOLEAN DEFAULT false,
+                created_at TIMESTAMP DEFAULT now(),
+                last_used_at TIMESTAMP
             )
         """)
 
@@ -213,6 +229,70 @@ class ConversationStore:
 
     def delete_job_config(self, job_id: str):
         self._conn.execute("DELETE FROM job_configs WHERE id = ?", (job_id,))
+
+    # --- LLM Model CRUD ---
+
+    def add_llm_model(self, m: LLMModel):
+        try:
+            self._conn.execute(
+                "INSERT INTO llm_models (id, name, provider_type, api_key, base_url, model, temperature, max_tokens, is_active, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (m.id, m.name, m.provider_type, m.api_key, m.base_url, m.model, m.temperature, m.max_tokens, m.is_active, m.created_at),
+            )
+        except duckdb.ConstraintException:
+            existing = next((x for x in self.list_llm_models() if x.name == m.name), None)
+            keep_active = existing.is_active if existing else m.is_active
+            self._conn.execute(
+                "UPDATE llm_models SET provider_type=?, api_key=?, base_url=?, model=?, temperature=?, max_tokens=?, is_active=? WHERE name=?",
+                (m.provider_type, m.api_key, m.base_url, m.model, m.temperature, m.max_tokens, keep_active, m.name),
+            )
+
+    def update_llm_model(self, m: LLMModel):
+        existing = self.get_llm_model(m.id)
+        keep_active = existing.is_active if existing else m.is_active
+        self._conn.execute(
+            "UPDATE llm_models SET name=?, provider_type=?, api_key=?, base_url=?, model=?, temperature=?, max_tokens=?, is_active=? WHERE id=?",
+            (m.name, m.provider_type, m.api_key, m.base_url, m.model, m.temperature, m.max_tokens, keep_active, m.id),
+        )
+
+    def get_llm_model(self, model_id: str) -> LLMModel | None:
+        row = self._conn.execute("SELECT * FROM llm_models WHERE id = ?", (model_id,)).fetchone()
+        if row is None:
+            return None
+        return self._row_to_llm_model(row)
+
+    def list_llm_models(self) -> list[LLMModel]:
+        rows = self._conn.execute("SELECT * FROM llm_models ORDER BY is_active DESC, name ASC").fetchall()
+        return [self._row_to_llm_model(r) for r in rows]
+
+    def get_active_llm_model(self) -> LLMModel | None:
+        row = self._conn.execute(
+            "SELECT * FROM llm_models WHERE is_active = true ORDER BY last_used_at DESC NULLS LAST LIMIT 1"
+        ).fetchone()
+        if row is None:
+            return None
+        return self._row_to_llm_model(row)
+
+    def set_active_llm_model(self, model_id: str):
+        self._conn.execute("UPDATE llm_models SET is_active = false")
+        self._conn.execute("UPDATE llm_models SET is_active = true, last_used_at = now() WHERE id = ?", (model_id,))
+
+    def delete_llm_model(self, model_id: str):
+        self._conn.execute("DELETE FROM llm_models WHERE id = ?", (model_id,))
+
+    def _row_to_llm_model(self, row) -> LLMModel:
+        return LLMModel(
+            id=row[0],
+            name=row[1],
+            provider_type=row[2],
+            api_key=row[3],
+            base_url=row[4],
+            model=row[5],
+            temperature=row[6] or 0.3,
+            max_tokens=row[7] or 4096,
+            is_active=bool(row[8]),
+            created_at=row[9],
+            last_used_at=row[10],
+        )
 
     def close(self):
         self._conn.close()

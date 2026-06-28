@@ -72,6 +72,20 @@ class LLMProviderConfig(BaseModel):
     max_tokens: int = 2048
 
 
+class LLMModel(BaseModel):
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    name: str
+    provider_type: str = "ollama"
+    api_key: str | None = None
+    base_url: str | None = None
+    model: str = ""
+    temperature: float = 0.3
+    max_tokens: int = 4096
+    is_active: bool = False
+    created_at: datetime = Field(default_factory=datetime.now)
+    last_used_at: datetime | None = None
+
+
 class JobConfig(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     name: str

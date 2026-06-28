@@ -13,7 +13,7 @@ import streamlit as st
 from query_desk.db import ConversationStore, DEFAULT_DB_DIR
 from query_desk.llm.ollama_provider import OllamaProvider
 from query_desk.llm.openai_compatible import OpenAICompatibleProvider, AnthropicProvider
-from query_desk.models import Connection, LLMProviderConfig, MessageRole, ToolCall, Message
+from query_desk.models import Connection, LLMModel, LLMProviderConfig, MessageRole, ToolCall, Message
 from query_desk.scheduler.job_manager import JobManager
 from query_desk.tools.agent_router import AgentRouter
 from query_desk.tools.connection_manager import ConnectionManager
@@ -216,7 +216,9 @@ Your **local-first, agentic BI harness**. Ask questions about your data in natur
     add_assistant_message(conv_id, welcome, store=store)
 
 
-def _is_llm_configured(config: LLMProviderConfig) -> bool:
+def _is_llm_configured(config: LLMProviderConfig | LLMModel | None) -> bool:
+    if config is None:
+        return False
     if config.provider_type == "ollama":
         if not config.model:
             return False
@@ -233,18 +235,20 @@ def _is_llm_configured(config: LLMProviderConfig) -> bool:
 def _show_llm_setup_guide(conv_id: str, store: ConversationStore):
     guide = """## ⚡ AI Model Required
 
-QueryDesk needs an AI model to answer natural language questions. Configure one in the **sidebar**:
+QueryDesk needs an AI model to answer natural language questions. Add one in the **sidebar** → **AI Model** section.
 
 ### Option A: Local (Ollama)
 1. Install [Ollama](https://ollama.com) if you haven't already
 2. Pull a model: `ollama pull llama3.2`
-3. Select it in the sidebar → **AI Model** → **Ollama (Local)**
+3. In the sidebar → **AI Model** → **➕ Add / Edit Model** → pick **Ollama (local)**
 
 ### Option B: Cloud API
-1. In the sidebar → **AI Model** → **Remote API**
-2. Pick a provider (OpenAI, Groq, Anthropic, etc.)
-3. Enter your API key and model name
-4. Click **Test Connection** to verify
+1. In the sidebar → **AI Model** → **➕ Add / Edit Model** → choose a preset (OpenAI, Groq, Anthropic, …)
+2. Enter your API key and (optionally) override model name
+3. Click 💾 Save — then click the model row to make it active
+
+### 💡 Save as many models as you like
+You can add multiple models and switch between them anytime. Click any saved model in the sidebar to activate it.
 
 ### While you wait
 You can still use these commands:
@@ -310,7 +314,7 @@ When you need to fetch data, output EXACTLY one of these XML tags. Never explain
 """
 
 
-def get_llm_provider(config: LLMProviderConfig):
+def get_llm_provider(config: LLMProviderConfig | LLMModel):
     if config.provider_type == "ollama":
         return OllamaProvider(model=config.model)
     elif config.provider_type == "anthropic":
@@ -547,7 +551,7 @@ def _clean_text(text: str) -> str:
     return re.sub(r'<function=\w+>.*?(</function>|$)', '', text, flags=re.DOTALL).strip()
 
 
-def handle_prompt(prompt: str, conv_id: str, store: ConversationStore, llm_config: LLMProviderConfig):
+def handle_prompt(prompt: str, conv_id: str, store: ConversationStore, llm_config: LLMProviderConfig | LLMModel | None):
     add_user_message(conv_id, prompt, store)
     if prompt.startswith("/"):
         _handle_command(prompt, conv_id, store)
@@ -738,7 +742,7 @@ def build_messages_for_llm(conv_id: str, store: ConversationStore, system_prompt
     return msgs
 
 
-def _handle_llm_query(prompt: str, conv_id: str, store: ConversationStore, llm_config: LLMProviderConfig):
+def _handle_llm_query(prompt: str, conv_id: str, store: ConversationStore, llm_config: LLMProviderConfig | LLMModel):
     if st.session_state.cancel_requested:
         st.session_state.cancel_requested = False
         st.info("Previous response was cancelled. Send a new message.")
@@ -749,14 +753,15 @@ def _handle_llm_query(prompt: str, conv_id: str, store: ConversationStore, llm_c
     agent = st.session_state.agent_router
 
     with st.chat_message("assistant"):
-        with st.status("🤖 Thinking...", expanded=True) as status:
+        model_label = getattr(llm_config, "name", None) or f"{llm_config.provider_type}:{llm_config.model}"
+        with st.status(f"🤖 {model_label} thinking…", expanded=True) as status:
             try:
                 llm = get_llm_provider(llm_config)
                 system_prompt = build_system_prompt(store)
                 msgs = build_messages_for_llm(conv_id, store, system_prompt)
                 response_placeholder = st.empty()
                 full_text = ""
-                status.update(label="Generating response...")
+                status.update(label="Generating response…")
 
                 for chunk, full in _run_stream(llm, msgs, agent.get_tool_definitions(),
                                                 llm_config.temperature, llm_config.max_tokens):
@@ -945,7 +950,7 @@ def main():
     init_session_state()
 
     store = st.session_state.store
-    llm_config = render_sidebar(store)
+    active_model = render_sidebar(store)
 
     conv_id = st.session_state.current_conversation_id
     conv = store.get_conversation(conv_id)
@@ -976,7 +981,7 @@ def main():
     if pending and not prompt:
         prompt = pending
     if prompt:
-        handle_prompt(prompt, conv_id, store, llm_config)
+        handle_prompt(prompt, conv_id, store, active_model)
 
     if st.session_state.stream_state is not None:
         col1, _, col2 = st.columns([1, 3, 1])

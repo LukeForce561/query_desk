@@ -79,10 +79,13 @@ Also supports `{tool: "name", params: {}}` JSON blocks.
 4. System prompt includes schema for LLM context
 
 ## LLM Provider Config
-- Default: Ollama (local), auto-detect models via `ollama.list()`
-- Remote: OpenAI, Anthropic, Groq, Gemini, Custom — configurable base URL + API key
-- Test button runs 1-token completion to verify connectivity
-- Temperature slider (0.0–2.0), Max Tokens slider (256–32768)
+- **Multi-model registry** (DB-backed): users can save any number of models (Ollama, OpenAI, Anthropic, Groq, Together, DeepSeek, OpenRouter, Gemini, Custom) and switch the active one in 1 click
+- Each saved model has: name, provider_type, base_url, api_key, model, temperature, max_tokens
+- API key masked by default with "Show API key" toggle; never logged
+- One-click Ollama auto-add if `ollama list` returns installed models
+- Active model name shown in chat header during streaming ("🤖 {model name} thinking…")
+- Test button per model runs 1-token completion to verify connectivity
+- `_is_llm_configured()` accepts either `LLMProviderConfig` or `LLMModel`
 
 ## UX Features
 - **Empty state CTA**: 3 buttons — Load All Samples, Load Single (popover), Upload File
@@ -92,6 +95,7 @@ Also supports `{tool: "name", params: {}}` JSON blocks.
 - **Smart SQL errors**: Multi-dialect error hints ("Table not found" → suggests `list_tables`)
 - **PII detection**: Word-boundary regex on column names; banners shown on result and during `/load`
 - **Per-conversation state**: `last_df`, `last_sql`, `query_history` keyed by `conv_id` (no cross-conv leaks)
+- **Loaded tables panel**: shows all tables in `_local` DuckDB with row counts and column preview; one-click drop-all
 - **Persistent DuckDB**: `_local` engine is file-based (`~/.querydesk/local_cache.duckdb`); loaded data survives restart
 - **Cancel button**: Visible during streaming AND synthesis; safe to click without race
 - **SQL editor**: Edit any past query, pick connection, re-run

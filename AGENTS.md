@@ -1,0 +1,96 @@
+# QueryDesk — Agent Context
+
+## Project
+Local-first, agentic BI harness. Streamlit UI + DuckDB store + LLM tools.
+
+## Architecture
+```
+query_desk/
+├── app.py              # Streamlit entry point (main UI, prompt handler)
+├── db.py               # ConversationStore (DuckDB persistence)
+├── models.py           # Pydantic models (Conversation, Message, Connection, etc.)
+├── __main__.py         # CLI entry point (querydesk command)
+├── llm/
+│   ├── base.py                  # Abstract LLMProvider interface
+│   ├── ollama_provider.py       # Ollama (local) provider
+│   └── openai_compatible.py     # OpenAI, Anthropic, Groq, etc.
+├── tools/
+│   ├── connection_manager.py    # SQLAlchemy connection testing
+│   ├── sql_executor.py          # Multi-dialect SQL execution
+│   ├── schema_discovery.py      # Introspect DB schemas
+│   └── agent_router.py          # Tool dispatch (run_sql, generate_chart, etc.)
+├── viz/
+│   └── recommender.py           # Heuristic chart recommendation (Plotly)
+├── scheduler/
+│   └── job_manager.py           # APScheduler background jobs
+└── ui/
+    ├── styles.py                # Dark theme CSS injection
+    ├── sidebar.py               # Sidebar: connections, LLM settings, jobs
+    └── chat.py                  # Message rendering (bubbles, code, tool calls)
+```
+
+## Key Files
+
+| File | Purpose |
+|------|---------|
+| `app.py` | Main Streamlit app. `handle_prompt()` routes user input. `_handle_llm_query()` streams LLM + processes tool calls. |
+| `db.py` | `ConversationStore` — DuckDB-backed CRUD for conversations, messages, connections, charts, jobs. |
+| `llm/ollama_provider.py` | Local Ollama via `ollama` Python client. Auto-detects installed models. |
+| `llm/openai_compatible.py` | OpenAI, Anthropic, Groq, or any OpenAI-compatible endpoint. |
+| `tools/agent_router.py` | `AgentRouter` with `get_tool_definitions()` and `execute_tool()`. Parses `<function=name>{json}</function>` from LLM output. |
+| `tools/sql_executor.py` | `SQLExecutor` — wraps SQLAlchemy engines. `register_engine()`, `execute()`, `execute_to_df()`. |
+| `tools/schema_discovery.py` | `discover_schema()` — introspects table names, columns, types, row counts. |
+| `viz/recommender.py` | `recommend_chart()` — heuristic: temporal→line, cat→bar/pie, 2 numeric→scatter, 1→histogram. |
+| `ui/styles.py` | Dark theme CSS (Slate/Indigo palette). |
+| `ui/sidebar.py` | Sidebar: LLM provider selection, conversation list, connection management. |
+| `ui/chat.py` | Renders chat bubbles, code blocks, dataframes, tool call badges. |
+
+## Data Flow
+1. User types prompt → `handle_prompt()` → `add_user_message()`
+2. If `/command`: `_handle_command()` → direct execution
+3. If natural language: `_handle_llm_query()` → build `messages` list → `LLMProvider.stream_chat()` → stream to placeholder
+4. After streaming: `process_tool_calls()` parses `<function=name>{params}</function>` from response text
+5. `_exec_tool()` → `agent.execute_tool()` → results added as `MessageRole.tool` messages
+6. `st.rerun()` → conversation displays all messages
+
+## Tool Call Format
+LLMs call tools using: `<function=tool_name>{"param": "value"}</function>`
+Also supports `{tool: "name", params: {}}` JSON blocks.
+
+## Commands
+| Command | Handler | Description |
+|---------|---------|-------------|
+| `/load <path>` | `_handle_command` | Load CSV/Parquet into local DuckDB |
+| `/sql <query>` | `_handle_command` | Execute raw SQL against first connection |
+| `/export` | `_handle_command` | Export last results to CSV |
+| `/new` | `_handle_command` | New conversation |
+| `/clear` | `_handle_command` | Clear current conversation |
+| `/help` | `_handle_command` | Show help |
+
+## Connection Flow
+1. User enters connection details in sidebar
+2. `_register_connection()` → `ConnectionManager.test_connection()` → `discover_schema()` → save to `ConversationStore`
+3. `SQLExecutor.register_engine()` stores the engine for query execution
+4. System prompt includes schema for LLM context
+
+## LLM Provider Config
+- Default: Ollama (local), auto-detect models via `ollama.list()`
+- Remote: OpenAI, Anthropic, Groq, Gemini, Custom — configurable base URL + API key
+- Test button runs 1-token completion to verify connectivity
+- Temperature slider (0.0–2.0), Max Tokens slider (256–16384)
+
+## Viz Recommendation Logic
+`recommend_chart(df)` → heuristics in order:
+1. Temporal + Numeric → `px.line`
+2. Categorical (≤6) + Numeric → `px.pie`
+3. Categorical (7+) + Numeric → `px.bar`
+4. 2+ Numeric → `px.scatter`
+5. 1 Numeric → `px.histogram`
+6. String + Numeric → `px.bar`
+
+## Important Notes
+- `ConversationStore` uses DuckDB (`store.duckdb`) for persistence
+- Streamlit runs on `127.0.0.1:8501` only (local-first)
+- All API keys stored in `~/.querydesk/secrets.yaml` (0600 perms)
+- No telemetry, no external tracking
+- License audit: all deps are MIT/Apache-2/BSD; no AGPL/GPL/SSPL

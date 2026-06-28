@@ -1,0 +1,116 @@
+from __future__ import annotations
+
+import json
+import uuid
+from datetime import datetime
+from typing import Any
+
+import pandas as pd
+import plotly.io as pio
+import streamlit as st
+
+from query_desk.db import ConversationStore
+from query_desk.models import Message, MessageRole, ToolCall
+
+
+def render_message(msg: Message, store: ConversationStore):
+    if msg.role == MessageRole.user:
+        with st.chat_message("user"):
+            st.markdown(msg.content or "")
+
+    elif msg.role == MessageRole.assistant:
+        with st.chat_message("assistant"):
+            if msg.tool_calls:
+                for tc in msg.tool_calls:
+                    st.markdown(
+                        f"""<div class="tool-call-badge">
+                            <span class="spinner"></span>
+                            🔧 Running `{tc.tool}`
+                        </div>""",
+                        unsafe_allow_html=True,
+                    )
+                    if tc.result_summary:
+                        st.caption(tc.result_summary)
+
+            if msg.content:
+                parts = msg.content.split("```")
+                for i, part in enumerate(parts):
+                    if i % 2 == 0:
+                        if part.strip():
+                            st.markdown(part)
+                    else:
+                        lines = part.split("\n", 1)
+                        lang = lines[0].strip() if lines else ""
+                        code = lines[1] if len(lines) > 1 else ""
+                        st.code(code, language=lang or "text")
+
+    elif msg.role == MessageRole.tool:
+        if msg.content:
+            try:
+                result = json.loads(msg.content)
+                if isinstance(result, dict) and "columns" in result:
+                    df = pd.DataFrame(result.get("rows", []))
+                    if not df.empty:
+                        st.dataframe(df, use_container_width=True)
+                        st.caption(f"{result.get('row_count', 0)} rows × {len(result.get('columns', []))} columns")
+                elif isinstance(result, dict) and "chart_json" in result:
+                    fig = pio.from_json(json.dumps(result["chart_json"]))
+                    st.plotly_chart(fig, use_container_width=True)
+                elif isinstance(result, dict) and "error" in result:
+                    st.error(result["error"])
+                elif isinstance(result, dict) and "summary" in result:
+                    st.info(result["summary"])
+                elif isinstance(result, dict) and "tables" in result:
+                    for t in result["tables"]:
+                        cols = ", ".join(f"{c['name']} ({c['type']})" for c in t.get("columns", []))
+                        st.markdown(f"**{t['table']}** ({t.get('row_count', 0)} rows): `{cols}`")
+                    st.caption(f"Connection: {result.get('connection', '?')}")
+                elif isinstance(result, dict) and "info" in result:
+                    st.info(result["info"])
+                else:
+                    st.json(result)
+            except (json.JSONDecodeError, ValueError):
+                st.text(msg.content)
+
+
+def display_conversation(conv_id: str, store: ConversationStore):
+    messages = store.get_messages(conv_id)
+    for msg in messages:
+        render_message(msg, store)
+
+
+def add_user_message(conv_id: str, content: str, store: ConversationStore) -> Message:
+    msg = Message(
+        conversation_id=conv_id,
+        role=MessageRole.user,
+        content=content,
+    )
+    store.add_message(msg)
+    return msg
+
+
+def add_assistant_message(
+    conv_id: str,
+    content: str | None,
+    tool_calls: list[ToolCall] | None = None,
+    store: ConversationStore | None = None,
+) -> Message:
+    msg = Message(
+        conversation_id=conv_id,
+        role=MessageRole.assistant,
+        content=content,
+        tool_calls=tool_calls,
+    )
+    if store:
+        store.add_message(msg)
+    return msg
+
+
+def add_tool_message(conv_id: str, content: str, store: ConversationStore) -> Message:
+    msg = Message(
+        conversation_id=conv_id,
+        role=MessageRole.tool,
+        content=content,
+    )
+    store.add_message(msg)
+    return msg

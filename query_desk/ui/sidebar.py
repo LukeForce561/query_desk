@@ -36,6 +36,9 @@ def render_sidebar(store: ConversationStore) -> LLMModel | None:
         active_model = _render_llm_settings(store)
         _render_conversations(store)
         _render_connections(store)
+        _render_recent_files()
+        render_jobs_panel(store)
+        _render_shortcuts()
 
     return active_model
 
@@ -111,13 +114,17 @@ def _render_ollama_section(store: ConversationStore, active: LLMModel | None, ed
             return
 
         try:
-            import ollama
-            resp = ollama.Client().list()
-            available = [m.model for m in getattr(resp, "models", [])]
-            ollama_running = True
+            from query_desk.app import _ollama_models_cached
+            cached = _ollama_models_cached()
+            if cached is None:
+                ollama_running = False
+                available = []
+            else:
+                ollama_running = True
+                available = cached
         except Exception:
-            available = []
             ollama_running = False
+            available = []
 
         if not ollama_running:
             st.error("Ollama not running")
@@ -304,16 +311,27 @@ def _render_model_row(store: ConversationStore, m: LLMModel, active: LLMModel | 
             _test_llm_connection(m)
     with cols[3]:
         if st.button("🗑️", key=f"del_model_{m.id}", help="Delete"):
-            store.delete_llm_model(m.id)
-            st.toast(f"Removed {m.name}", icon="🗑️")
+            st.session_state[f"confirm_del_model_{m.id}"] = True
             st.rerun()
+    if st.session_state.pop(f"confirm_del_model_{m.id}", False):
+        st.warning(f"Remove **{m.name}**?")
+        cc1, cc2 = st.columns(2)
+        with cc1:
+            if st.button("✅ Yes", type="primary", use_container_width=True, key=f"confirm_yes_del_model_{m.id}"):
+                store.delete_llm_model(m.id)
+                st.toast(f"Removed {m.name}", icon="🗑️")
+                st.rerun()
+        with cc2:
+            if st.button("✕", use_container_width=True, key=f"confirm_no_del_model_{m.id}"):
+                st.rerun()
 
 
 def _get_ollama_models() -> list[str]:
+    """Cached list of installed Ollama model names (shared with app.py cache)."""
     try:
-        import ollama
-        resp = ollama.Client().list()
-        return [m.model for m in getattr(resp, "models", [])]
+        from query_desk.app import _ollama_models_cached
+        models = _ollama_models_cached()
+        return models if models is not None else []
     except Exception:
         return []
 
@@ -380,19 +398,38 @@ def _render_conversations(store: ConversationStore):
             st.session_state.current_conversation_id = conv.id
             st.rerun()
     with col2:
-        if st.button("🗑️", use_container_width=True, key="del_conv_btn"):
-            cid = st.session_state.get("current_conversation_id")
-            if cid:
-                store.delete_conversation(cid)
-                convs = store.list_conversations()
-                if convs:
-                    st.session_state.current_conversation_id = convs[0].id
-                else:
-                    conv = store.create_conversation()
-                    st.session_state.current_conversation_id = conv.id
-                st.rerun()
+        if st.button("🗑️", use_container_width=True, key="del_conv_btn", help="Delete current conversation"):
+            st.session_state["confirm_delete_conv"] = True
+            st.rerun()
+
+    if st.session_state.pop("confirm_delete_conv", False):
+        cid = st.session_state.get("current_conversation_id")
+        if cid:
+            conv = store.get_conversation(cid)
+            title = conv.title if conv else "?"
+            st.warning(f"Delete **{title}**? This cannot be undone.")
+            c1, c2 = st.columns(2)
+            with c1:
+                if st.button("✅ Yes, delete", type="primary", use_container_width=True, key="confirm_yes_del_conv"):
+                    store.delete_conversation(cid)
+                    convs = store.list_conversations()
+                    if convs:
+                        st.session_state.current_conversation_id = convs[0].id
+                    else:
+                        new = store.create_conversation()
+                        st.session_state.current_conversation_id = new.id
+                    st.session_state["pending_prompt"] = None
+                    st.toast(f"Deleted {title}", icon="🗑️")
+                    st.rerun()
+            with c2:
+                if st.button("✕ Cancel", use_container_width=True, key="confirm_no_del_conv"):
+                    st.rerun()
 
     convs = store.list_conversations()
+    search_q = st.text_input("🔍 Search", key="conv_search", placeholder="Filter conversations…", label_visibility="collapsed")
+    if search_q:
+        qs = search_q.lower()
+        convs = [c for c in convs if qs in c.title.lower()]
     for conv in convs[:20]:
         title = conv.title
         if len(title) > 35:
@@ -406,6 +443,8 @@ def _render_conversations(store: ConversationStore):
         ):
             st.session_state.current_conversation_id = conv.id
             st.rerun()
+    if len(convs) == 20 and not search_q:
+        st.caption("Showing 20 — type to search above to see more")
 
     st.divider()
 
@@ -451,18 +490,31 @@ def _render_connections(store: ConversationStore):
     for c in conns:
         if c.name == "_local":
             continue
-        status = "🟢" if c.is_active else "🔴"
+        table_count = 0
+        if c.schema_snapshot:
+            table_count = sum(1 for s in c.schema_snapshot if "table" in s and "error" not in s)
         col1, col2, col3 = st.columns([3, 1, 1])
         with col1:
-            st.markdown(f"{status} **{c.name}**  \n`{c.dialect}`")
+            st.markdown(f"🔌 **{c.name}**  \n`{c.dialect}` · {table_count} table(s)")
         with col2:
             if st.button("🔄", key=f"refresh_conn_{c.id}", help="Refresh schema"):
                 _refresh_connection(store, c)
                 st.rerun()
         with col3:
             if st.button("✕", key=f"del_conn_{c.id}", help="Remove connection"):
-                _remove_connection(store, c)
+                st.session_state[f"confirm_del_conn_{c.id}"] = True
                 st.rerun()
+        if st.session_state.pop(f"confirm_del_conn_{c.id}", False):
+            st.warning(f"Remove connection **{c.name}**? Saved queries that target it will fail.")
+            cc1, cc2 = st.columns(2)
+            with cc1:
+                if st.button("✅ Yes", type="primary", use_container_width=True, key=f"confirm_yes_del_conn_{c.id}"):
+                    _remove_connection(store, c)
+                    st.toast(f"Removed {c.name}", icon="🗑️")
+                    st.rerun()
+            with cc2:
+                if st.button("✕", use_container_width=True, key=f"confirm_no_del_conn_{c.id}"):
+                    st.rerun()
 
     st.divider()
 
@@ -533,21 +585,32 @@ def _render_local_tables(store: ConversationStore):
     if len(tables) > 8:
         st.caption(f"+ {len(tables) - 8} more")
 
-    if st.button("🗑️ Drop _local tables", key="drop_local_btn", use_container_width=True):
-        engine = st.session_state.sql_executor._engines.get("_local")
-        if engine:
-            from sqlalchemy import text as _text
-            with engine.connect() as conn:
-                for s in tables:
-                    try:
-                        conn.execute(_text(f'DROP TABLE IF EXISTS "{s["table"]}"'))
-                        conn.commit()
-                    except Exception:
-                        pass
-            from query_desk.app import _refresh_local_schema
-            _refresh_local_schema()
-            st.toast("Cleared _local tables", icon="🗑️")
-            st.rerun()
+    if st.button("🗑️ Drop all _local tables", key="drop_local_btn", use_container_width=True):
+        st.session_state["confirm_drop_local"] = True
+        st.rerun()
+
+    if st.session_state.pop("confirm_drop_local", False):
+        st.warning(f"Drop **all {len(tables)}** _local tables? This cannot be undone.")
+        cc1, cc2 = st.columns(2)
+        with cc1:
+            if st.button("✅ Yes, drop all", type="primary", use_container_width=True, key="confirm_yes_drop"):
+                engine = st.session_state.sql_executor._engines.get("_local")
+                if engine:
+                    from sqlalchemy import text as _text
+                    with engine.connect() as conn:
+                        for s in tables:
+                            try:
+                                conn.execute(_text(f'DROP TABLE IF EXISTS "{s["table"]}"'))
+                                conn.commit()
+                            except Exception:
+                                pass
+                    from query_desk.app import _refresh_local_schema
+                    _refresh_local_schema()
+                    st.toast(f"Dropped {len(tables)} tables", icon="🗑️")
+                    st.rerun()
+        with cc2:
+            if st.button("✕ Cancel", use_container_width=True, key="confirm_no_drop"):
+                st.rerun()
 
 
 def _handle_quick_upload(store: ConversationStore, quick_file):
@@ -601,26 +664,51 @@ def _refresh_connection(store: ConversationStore, conn: Connection):
         st.toast(f"Refresh failed: {e}", icon="❌")
 
 
+def _render_recent_files():
+    files = st.session_state.get("recent_files", [])
+    if not files:
+        return
+    st.markdown('<div class="sidebar-section">Recent Files</div>', unsafe_allow_html=True)
+    for f in files[:5]:
+        name = Path(f).name
+        st.markdown(f"<div style='font-size:12px;color:#94a3b8;'>📂 {name}</div>", unsafe_allow_html=True)
+    st.divider()
+
+
+def _render_shortcuts():
+    st.markdown('<div class="sidebar-section">Commands</div>', unsafe_allow_html=True)
+    st.markdown(
+        "<div style='font-size:11px;color:#64748b;line-height:1.7;'>"
+        "<code>/help</code> — all commands<br>"
+        "<code>/load &lt;path&gt;</code> — load CSV<br>"
+        "<code>/sql &lt;query&gt;</code> — run SQL<br>"
+        "<code>/export</code> — save last results<br>"
+        "<code>/new</code> · <code>/clear</code>"
+        "</div>",
+        unsafe_allow_html=True,
+    )
+    st.divider()
+
+
 def render_jobs_panel(store: ConversationStore):
-    st.markdown('<div class="sidebar-section">Scheduled Jobs</div>', unsafe_allow_html=True)
+    st.markdown('<div class="sidebar-section">⏰ Scheduled Jobs</div>', unsafe_allow_html=True)
 
     if "job_manager" not in st.session_state or st.session_state.job_manager is None:
         st.caption("Scheduler unavailable")
-        st.divider()
         return
 
     jm = st.session_state.job_manager
     jobs = jm.get_jobs()
 
     if not jobs:
-        st.caption("No scheduled jobs")
+        st.caption("No scheduled jobs — use `querydesk.job.add(...)` to create one")
 
-    for job in jobs[:10]:
+    for job in jobs[:5]:
         with st.container():
             st.markdown(f"**{job['name']}**  \n⏰ {job.get('next_run', '?')}")
             col1, col2, col3 = st.columns([1, 1, 1])
             with col1:
-                if st.button("▶️ Run", key=f"run_{job['id']}", use_container_width=True):
+                if st.button("▶️", key=f"run_{job['id']}", use_container_width=True):
                     jm.run_job_now(job["id"])
                     st.toast(f"Running {job['name']}")
             with col2:

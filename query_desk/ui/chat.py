@@ -22,10 +22,11 @@ def render_message(msg: Message, store: ConversationStore):
         with st.chat_message("assistant"):
             if msg.tool_calls:
                 for tc in msg.tool_calls:
+                    icon = "✅" if tc.result_summary else "🔧"
                     st.markdown(
                         f"""<div class="tool-call-badge">
-                            <span class="spinner"></span>
-                            🔧 Running `{tc.tool}`
+                            <span>{icon}</span>
+                            `{tc.tool}`
                         </div>""",
                         unsafe_allow_html=True,
                     )

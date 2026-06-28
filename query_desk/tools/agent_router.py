@@ -90,6 +90,13 @@ class AgentRouter:
         if tool_name == "run_sql":
             connection = params.get("connection", "")
             sql = params.get("sql", "")
+            stripped = sql.strip().rstrip(";").lstrip()
+            first_token = stripped.split(None, 1)[0].upper() if stripped else ""
+            if first_token not in {"SELECT", "WITH", "VALUES", "SHOW", "DESCRIBE", "DESC", "EXPLAIN", "PRAGMA"}:
+                return {
+                    "success": False,
+                    "error": f"Blocked: only read-only queries are allowed (got {first_token or 'empty'}).",
+                }
             try:
                 df = self.sql_executor.execute_to_df(connection, sql)
                 self._last_df = df

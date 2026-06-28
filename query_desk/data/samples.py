@@ -100,3 +100,6 @@ def load_all_into(engine) -> dict[str, pd.DataFrame]:
         df.to_sql(tname, engine, if_exists="replace", index=False)
         loaded[tname] = df
     return loaded
+
+
+SAMPLE_TABLE_NAMES = list({safe_table_name(label) for label in DATASETS.keys()})

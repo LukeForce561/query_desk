@@ -22,7 +22,7 @@ from query_desk.tools.sql_executor import SQLExecutor
 from query_desk.data.samples import DATASETS as SAMPLE_DATASETS, get_sample, safe_table_name
 from query_desk.data.suggestions import suggest_followups, explain_error, has_pii
 from query_desk.ui.chat import add_assistant_message, add_tool_message, display_conversation
-from query_desk.ui.sidebar import render_sidebar, render_jobs_panel
+from query_desk.ui.sidebar import render_sidebar
 from query_desk.ui.styles import DARK_CSS
 from query_desk.viz.recommender import recommend_chart, render_chart, infer_types
 
@@ -71,10 +71,32 @@ def _refresh_local_schema():
         st.session_state.store.add_connection(duck_conn)
 
 
-def _load_samples():
-    """Load all sample datasets into the _local DuckDB engine."""
+def _existing_local_table_names() -> set[str]:
+    """Names of all tables currently in _local DuckDB."""
+    names: set[str] = set()
+    conns = st.session_state.store.list_connections()
+    for c in conns:
+        if c.name == "_local" and c.schema_snapshot:
+            for s in c.schema_snapshot:
+                if "table" in s:
+                    names.add(s["table"])
+    return names
+
+
+def _load_samples(force: bool = False) -> bool:
+    """Load all sample datasets into the _local DuckDB engine.
+
+    If `force` is False and any sample would overwrite a user table with the
+    same name, returns False without loading. Caller must check the return
+    value and either confirm or skip.
+    """
     engine = st.session_state.sql_executor._engines.get("_local")
     if engine is None:
+        return False
+    from query_desk.data.samples import SAMPLE_TABLE_NAMES
+    existing = _existing_local_table_names()
+    collisions = [t for t in SAMPLE_TABLE_NAMES if t in existing]
+    if collisions and not force:
         return False
     try:
         from query_desk.data.samples import load_all_into
@@ -86,7 +108,7 @@ def _load_samples():
         return False
 
 
-def _load_single_sample(label: str):
+def _load_single_sample(label: str, force: bool = False) -> bool:
     engine = st.session_state.sql_executor._engines.get("_local")
     if engine is None:
         return False
@@ -95,6 +117,8 @@ def _load_single_sample(label: str):
         if df is None:
             return False
         tname = safe_table_name(label)
+        if tname in _existing_local_table_names() and not force:
+            return False
         df.to_sql(tname, engine, if_exists="replace", index=False)
         _refresh_local_schema()
         return True
@@ -153,9 +177,8 @@ def init_session_state():
 
     convs = store.list_conversations()
     if not convs:
-        conv = store.create_conversation("Welcome to QueryDesk")
+        conv = store.create_conversation("New Conversation")
         st.session_state.current_conversation_id = conv.id
-        _add_welcome_message(conv.id, store)
     elif "current_conversation_id" not in st.session_state:
         st.session_state.current_conversation_id = convs[0].id
 
@@ -186,34 +209,28 @@ def init_session_state():
         st.session_state.query_history = {}  # conv_id -> [sql, ...]
 
 
-def _add_welcome_message(conv_id: str, store: ConversationStore):
-    welcome = """## Welcome to QueryDesk ◈
+_OLLAMA_CACHE_TTL_S = 30
 
-Your **local-first, agentic BI harness**. Ask questions about your data in natural language and get answers as SQL, data frames, and smart charts.
 
-### Quick Start
+def _ollama_models_cached() -> list[str] | None:
+    """Return installed Ollama model names, cached for TTL seconds.
 
-| Step | Action |
-|------|--------|
-| 1 | **Pick an AI model** → Choose Ollama (local) or add an API key in the sidebar |
-| 2 | **Add a database** → Expand "Add Database" in the sidebar, or use `/load path/to/file.csv` |
-| 3 | **Ask questions** → Type naturally: *"Show me the data"* or *"Summarize my table"* |
-| 4 | **Visualize** → Charts auto-recommend below query results |
-
-### Commands
-
-| Command | Description |
-|---------|-------------|
-| `/load path/to/file.csv` | Load a CSV/Parquet file into the local DuckDB engine |
-| `/sql <query>` or `/sql conn: <query>` | Run raw SQL (optionally on a specific connection) |
-| `/export` | Export last query results as CSV |
-| `/new` | New conversation |
-| `/clear` | Clear this conversation |
-| `/help` | Show all commands |
-
-> **Pro tip:** No database? Just use `/load` to analyze any local CSV or Parquet file instantly.
-"""
-    add_assistant_message(conv_id, welcome, store=store)
+    Returns None if Ollama is not reachable. Cache prevents hitting Ollama
+    on every chat message.
+    """
+    import time
+    now = time.time()
+    cached = st.session_state.get("ollama_cache")
+    if cached and (now - cached["ts"]) < _OLLAMA_CACHE_TTL_S:
+        return cached["models"]
+    try:
+        import ollama
+        resp = ollama.Client().list()
+        models = [m.model for m in getattr(resp, "models", [])]
+    except Exception:
+        models = None
+    st.session_state["ollama_cache"] = {"ts": now, "models": models}
+    return models
 
 
 def _is_llm_configured(config: LLMProviderConfig | LLMModel | None) -> bool:
@@ -222,13 +239,10 @@ def _is_llm_configured(config: LLMProviderConfig | LLMModel | None) -> bool:
     if config.provider_type == "ollama":
         if not config.model:
             return False
-        try:
-            import ollama
-            resp = ollama.Client().list()
-            models = [m.model for m in getattr(resp, "models", [])]
-            return config.model in models
-        except Exception:
+        models = _ollama_models_cached()
+        if models is None:
             return False
+        return config.model in models
     return bool(config.api_key and config.model)
 
 
@@ -263,8 +277,10 @@ You can still use these commands:
 
 
 def build_system_prompt(store: ConversationStore) -> str:
+    from query_desk.data.suggestions import has_pii
     conns = store.list_connections()
     schema_blocks = []
+    pii_warnings: list[str] = []
     for conn in conns:
         if conn.schema_snapshot:
             lines = [f"Connection '{conn.name}' ({conn.dialect}):"]
@@ -273,17 +289,34 @@ def build_system_prompt(store: ConversationStore) -> str:
                     continue
                 table_name = entry.get("table", "?")
                 row_count = entry.get("row_count", 0)
-                cols = ", ".join(
-                    f"{c.get('name', '?')} ({c.get('type', '?')})"
-                    for c in entry.get("columns", [])
-                )
+                cols_meta = entry.get("columns", [])
+                pii_here = has_pii(cols_meta)
+                if pii_here:
+                    pii_warnings.append(
+                        f"`{conn.name}.{table_name}` has PII columns: {', '.join(f'`{c}`' for c in pii_here)}"
+                    )
+                visible_cols = []
+                for c in cols_meta:
+                    name = c.get("name", "?")
+                    ctype = c.get("type", "?")
+                    is_pii = any(p.lower() == name.lower() for p in pii_here) if pii_here else False
+                    suffix = " [PII — do not echo verbatim]" if is_pii else ""
+                    visible_cols.append(f"{name} ({ctype}){suffix}")
+                cols = ", ".join(visible_cols)
                 lines.append(f"  - {table_name} ({row_count} rows): [{cols}]")
             schema_blocks.append("\n".join(lines))
     schema_str = "\n\n".join(schema_blocks) if schema_blocks else "No database connections configured."
+    pii_section = ""
+    if pii_warnings:
+        pii_section = "\n## ⚠️ PII detected\n" + "\n".join(f"- {w}" for w in pii_warnings) + (
+            "\nWhen querying PII columns, prefer aggregations (COUNT, AVG, COUNT DISTINCT) over "
+            "echoing values. Never include raw PII values in chart labels or summaries."
+        )
     return f"""You are QueryDesk, an expert data analysis assistant. You help users explore their data.
 
 ## Connected Databases
 {schema_str}
+{pii_section}
 
 ## Available Tools
 When you need to fetch data, output EXACTLY one of these XML tags. Never explain or describe the tool call — just emit it inline.
@@ -310,6 +343,7 @@ When you need to fetch data, output EXACTLY one of these XML tags. Never explain
 - SELECT only. NEVER write DROP, DELETE, UPDATE, ALTER, INSERT, or TRUNCATE.
 - Always LIMIT results to 50 rows unless the user asks for more.
 - Show results as markdown tables.
+- For PII columns, prefer aggregates; never echo raw values verbatim in summaries or chart labels.
 - Be concise. No pleasantries.
 """
 
@@ -429,12 +463,7 @@ def render_dataframe_toolbar(df: pd.DataFrame, sql: str | None):
     with cols[0]:
         if st.button("📋 Copy CSV", use_container_width=True, key="copy_csv"):
             csv = df.to_csv(index=False)
-            st.markdown(
-                f"""<textarea id="qd-clip" style="position:fixed;left:-9999px">{csv}</textarea>
-                <script>navigator.clipboard.writeText(document.getElementById('qd-clip').value)</script>""",
-                unsafe_allow_html=True,
-            )
-            st.toast(f"Copied {len(df)} rows", icon="✅")
+            st.session_state["copy_csv_payload"] = csv
     with cols[1]:
         if st.button("💾 Save", use_container_width=True, key="save_csv"):
             path = f"{st.session_state.export_path}/query_{uuid.uuid4().hex}.csv"
@@ -451,6 +480,15 @@ def render_dataframe_toolbar(df: pd.DataFrame, sql: str | None):
             st.session_state.sql_editor_open = not st.session_state.sql_editor_open
             st.session_state.sql_editor_text = sql
             st.rerun()
+
+    copy_csv = st.session_state.pop("copy_csv_payload", None)
+    if copy_csv:
+        st.text_area(
+            "📋 CSV (Ctrl+A → Ctrl+C to copy)",
+            value=copy_csv,
+            height=180,
+            key="copy_csv_viewer",
+        )
 
     if st.session_state.get("sql_editor_open") and sql:
         st.text_area("SQL", value=st.session_state.sql_editor_text, key="sql_editor_input", height=100)
@@ -827,6 +865,8 @@ def _handle_llm_query(prompt: str, conv_id: str, store: ConversationStore, llm_c
                 st.dataframe(last_df, use_container_width=True, height=250)
                 render_dataframe_toolbar(last_df, last_sql)
                 render_chart_controls(last_df, conv_id)
+                st.markdown("**💡 Suggested next:**")
+                _render_followup_chips(last_df, last_sql or "", conv_id)
 
 
 def _render_empty_state():
@@ -838,25 +878,68 @@ def _render_empty_state():
         </div>""",
         unsafe_allow_html=True,
     )
+    existing = _existing_local_table_names()
+    from query_desk.data.samples import SAMPLE_TABLE_NAMES
+    sample_collisions = [t for t in SAMPLE_TABLE_NAMES if t in existing]
+    pending_force = st.session_state.pop("force_overwrite", None)
+    if sample_collisions and pending_force is None:
+        st.warning(
+            f"⚠️ These sample tables already exist: **{', '.join(f'`{t}`' for t in sample_collisions)}** — "
+            f"loading will overwrite them.",
+            icon="⚠️",
+        )
+        cc_cols = st.columns(2)
+        with cc_cols[0]:
+            if st.button("✅ Overwrite", type="primary", use_container_width=True, key="confirm_overwrite"):
+                st.session_state["force_overwrite"] = True
+                st.rerun()
+        with cc_cols[1]:
+            if st.button("✕ Skip samples", use_container_width=True, key="cancel_overwrite"):
+                st.session_state["force_overwrite"] = "skip"
+                st.rerun()
+        st.divider()
+
     cols = st.columns(3)
     with cols[0]:
         if st.button("📦 Load All Samples", type="primary", use_container_width=True, key="load_all_samples"):
-            with st.spinner("Loading samples..."):
-                ok = _load_samples()
-            if ok:
-                st.toast("✅ Loaded 3 sample datasets", icon="📊")
-                st.rerun()
+            if pending_force == "skip":
+                st.toast("Skipped — sample tables already exist", icon="ℹ️")
             else:
-                st.error("Failed to load samples")
+                with st.spinner("Loading samples..."):
+                    ok = _load_samples(force=bool(pending_force))
+                if ok:
+                    st.toast("✅ Loaded 3 sample datasets", icon="📊")
+                    if "force_overwrite" in st.session_state:
+                        del st.session_state["force_overwrite"]
+                    st.session_state["pending_prompt"] = "Show me a summary of each sample table"
+                    st.rerun()
+                else:
+                    st.error("Failed to load samples")
     with cols[1]:
         with st.popover("📂 Load Single Sample", use_container_width=True):
             for label in SAMPLE_DATASETS:
-                if st.button(label, key=f"sample_{label}", use_container_width=True):
+                tname = safe_table_name(label)
+                in_use = tname in existing
+                suffix = "  *(already loaded)*" if in_use else ""
+                if st.button(
+                    f"{label}{suffix}",
+                    key=f"sample_{label}",
+                    use_container_width=True,
+                    disabled=False,
+                ):
+                    if pending_force == "skip" and in_use:
+                        st.toast(f"`{tname}` already exists — skipped", icon="ℹ️")
+                        continue
                     with st.spinner(f"Loading {label}..."):
-                        ok = _load_single_sample(label)
+                        ok = _load_single_sample(label, force=bool(pending_force))
                     if ok:
                         st.toast(f"✅ Loaded {label}", icon="✅")
+                        if "force_overwrite" in st.session_state:
+                            del st.session_state["force_overwrite"]
+                        st.session_state["pending_prompt"] = f"Show me a summary of {tname}"
                         st.rerun()
+                    else:
+                        st.error("Collision — use Overwrite button above")
     with cols[2]:
         with st.popover("📤 Upload File", use_container_width=True):
             uploaded = st.file_uploader("CSV or Parquet", type=["csv", "parquet", "pq"], key="empty_state_upload")
@@ -869,19 +952,23 @@ def _render_empty_state():
                     engine = st.session_state.sql_executor._engines.get("_local")
                     if engine:
                         tname = re.sub(r"[^a-zA-Z0-9_]", "", Path(uploaded.name).stem) or "uploaded"
+                        cid = st.session_state.current_conversation_id
+                        if tname in existing:
+                            tname = f"{tname}_{uuid.uuid4().hex[:4]}"
                         df.to_sql(tname, engine, if_exists="replace", index=False)
-                        _set_last(df, f"SELECT * FROM {tname}", conv_id)
+                        _set_last(df, f"SELECT * FROM {tname}", cid)
                         _refresh_local_schema()
                         pii = has_pii([{"name": c} for c in df.columns])
                         pii_warn = ""
                         if pii:
                             pii_warn = f"\n\n⚠️ **PII detected:** {', '.join(f'`{c}`' for c in pii)}"
                         add_assistant_message(
-                            conv_id,
+                            cid,
                             f"📂 Loaded **{uploaded.name}** → `{tname}`  \n**{len(df):,}** rows × **{len(df.columns)}** columns{pii_warn}",
                             store=st.session_state.store,
                         )
                         st.toast(f"✅ Loaded → {tname}", icon="📂")
+                        st.session_state["pending_prompt"] = f"Show me a summary of {tname}"
                         st.rerun()
                 except Exception as e:
                     st.error(f"Failed: {e}")
@@ -973,6 +1060,21 @@ def main():
 
     _render_query_history(conv_id)
 
+    if st.session_state.stream_state is not None:
+        ac1, ac2 = st.columns([6, 1])
+        with ac1:
+            st.markdown(
+                "<div style='background:#1e293b;border:1px solid #6366f1;border-radius:10px;"
+                "padding:10px 14px;color:#cbd5e1;font-size:14px;'>"
+                "🤖 <b>AI is thinking</b> — please wait…"
+                "</div>",
+                unsafe_allow_html=True,
+            )
+        with ac2:
+            if st.button("✕ Cancel", type="secondary", use_container_width=True, key="global_cancel"):
+                st.session_state.cancel_requested = True
+                st.rerun()
+
     pending = st.session_state.pop("pending_prompt", None)
     prompt = st.chat_input(
         "Ask about your data or type / to run a command...",
@@ -983,20 +1085,13 @@ def main():
     if prompt:
         handle_prompt(prompt, conv_id, store, active_model)
 
-    if st.session_state.stream_state is not None:
-        col1, _, col2 = st.columns([1, 3, 1])
-        with col1:
-            if st.button("✕ Cancel", type="secondary", use_container_width=True, key="global_cancel"):
-                st.session_state.cancel_requested = True
-                st.rerun()
-
     last_df, last_sql = _get_last(conv_id)
-    if last_df is not None:
-        with st.expander("📊 Latest Results", expanded=False):
-            st.dataframe(last_df, use_container_width=True, height=200)
+    if last_df is not None and msgs and any(m.role == MessageRole.user for m in msgs):
+        with st.expander("📋 Quick reference (latest)", expanded=False):
+            st.caption(f"{len(last_df):,} rows × {len(last_df.columns)} cols · `{last_sql or 'no SQL'}`")
             _render_followup_chips(last_df, last_sql or "", conv_id)
 
-    render_jobs_panel(store)
+    
 
 
 if __name__ == "__main__":

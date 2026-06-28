@@ -92,16 +92,28 @@ Also supports `{tool: "name", params: {}}` JSON blocks.
 ## UX Features
 - **Empty state CTA**: 3 buttons — Load All Samples, Load Single (popover), Upload File
 - **Sample data**: 3 deterministic datasets (sales_orders 1436 rows, customers 150 rows, web_events 315 rows) loadable in one click
-- **Follow-up chips**: After every query result, 3–4 contextual suggestions ("Filter where region = 'West'", "Rank by revenue")
+- **Collision-safe loading**: if a sample table already exists, asks before overwriting
+- **Follow-up chips**: After every query result, 3–4 contextual suggestions
 - **Query history**: Per-conversation scrollback with one-click re-run
-- **Smart SQL errors**: Multi-dialect error hints ("Table not found" → suggests `list_tables`)
-- **PII detection**: Word-boundary regex on column names; banners shown on result and during `/load`
-- **Per-conversation state**: `last_df`, `last_sql`, `query_history` keyed by `conv_id` (no cross-conv leaks)
-- **Loaded tables panel**: shows all tables in `_local` DuckDB with row counts and column preview; one-click drop-all
-- **Persistent DuckDB**: `_local` engine is file-based (`~/.querydesk/local_cache.duckdb`); loaded data survives restart
-- **Cancel button**: Visible during streaming AND synthesis; safe to click without race
+- **Conversation search**: text filter in conversation list
+- **Smart SQL errors**: Multi-dialect error hints
+- **PII detection**: Word-boundary regex; flags email/phone/ssn/health/geo/etc.
+- **PII redaction in system prompt**: schema dump marks PII columns with `[PII — do not echo verbatim]` and adds safety rules
+- **Per-conversation state**: `last_df`, `last_sql`, `query_history` keyed by `conv_id`
+- **Loaded tables panel**: shows all tables in `_local` with row counts and column preview; drop-all with confirm
+- **Persistent DuckDB**: file-based `~/.querydesk/local_cache.duckdb`
+- **Cancel button**: visible right above chat input during streaming
 - **SQL editor**: Edit any past query, pick connection, re-run
-- **Schema engine reuse**: `discover_schema()` accepts pre-built engine to avoid DuckDB file-lock conflicts
+- **Schema engine reuse**: `discover_schema()` accepts pre-built engine; uses parallelism for multi-table introspection
+- **Destructive confirmations**: delete conv, drop tables, delete model, remove connection all require 2-click confirm
+- **Recent files sidebar**: shows last 5 loaded file names
+- **Commands quick-ref sidebar**: shows available `/` commands
+
+## Safety
+- **DDL/DML blocklist**: `run_sql` tool rejects anything not in {SELECT, WITH, VALUES, SHOW, DESCRIBE, EXPLAIN, PRAGMA}
+- **Auto row limit**: queries without LIMIT get `LIMIT 5000` appended (configurable)
+- **Ollama status cache**: 30s TTL prevents synchronous Ollama pings on every chat
+- **Schema discovery parallelism**: 8 workers via ThreadPoolExecutor
 
 ## Viz Recommendation Logic
 `recommend_chart(df)` → heuristics in order:

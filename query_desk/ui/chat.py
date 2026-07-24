@@ -1,9 +1,6 @@
 from __future__ import annotations
 
 import json
-import uuid
-from datetime import datetime
-from typing import Any
 
 import pandas as pd
 import plotly.io as pio
@@ -13,7 +10,12 @@ from query_desk.db import ConversationStore
 from query_desk.models import Message, MessageRole, ToolCall
 
 
-def render_message(msg: Message, store: ConversationStore):
+def render_message(
+    msg: Message,
+    store: ConversationStore,
+    round_num: int | None = None,
+    row_count: int | None = None,
+):
     if msg.role == MessageRole.user:
         with st.chat_message("user"):
             st.markdown(msg.content or "")
@@ -23,10 +25,13 @@ def render_message(msg: Message, store: ConversationStore):
             if msg.tool_calls:
                 for tc in msg.tool_calls:
                     icon = "✅" if tc.result_summary else "🔧"
+                    meta = f" · r{round_num}" if round_num else ""
+                    if row_count is not None:
+                        meta += f" · {row_count:,} rows"
                     st.markdown(
                         f"""<div class="tool-call-badge">
                             <span>{icon}</span>
-                            `{tc.tool}`
+                            `{tc.tool}`{meta}
                         </div>""",
                         unsafe_allow_html=True,
                     )
@@ -53,19 +58,26 @@ def render_message(msg: Message, store: ConversationStore):
                     df = pd.DataFrame(result.get("rows", []))
                     if not df.empty:
                         st.dataframe(df, use_container_width=True)
-                        row_count = result.get('row_count', 0)
-                        col_count = len(result.get('columns', []))
+                        row_count = result.get("row_count", 0)
+                        col_count = len(result.get("columns", []))
                         st.caption(f"{row_count:,} rows × {col_count} columns")
                         try:
                             from query_desk.data.suggestions import has_pii
+
                             pii = has_pii([{"name": c} for c in df.columns])
                             if pii:
-                                st.warning(f"🔒 PII columns in result: {', '.join(f'`{c}`' for c in pii)}")
+                                st.warning(
+                                    f"🔒 PII columns in result: {', '.join(f'`{c}`' for c in pii)}"
+                                )
                         except Exception:
                             pass
+                    else:
+                        row_count = result.get("row_count", 0)
+                        col_count = len(result.get("columns", []))
+                        st.info(f"Query returned 0 rows × {col_count} columns.")
                 elif isinstance(result, dict) and "chart_json" in result:
                     fig = pio.from_json(json.dumps(result["chart_json"]))
-                    st.plotly_chart(fig, use_container_width=True)
+                    st.plotly_chart(fig, use_container_width=True, key=f"chart_{msg.id}")
                 elif isinstance(result, dict) and "error" in result:
                     st.error(f"❌ {result['error']}")
                 elif isinstance(result, dict) and "summary" in result:
@@ -86,8 +98,21 @@ def render_message(msg: Message, store: ConversationStore):
 
 def display_conversation(conv_id: str, store: ConversationStore):
     messages = store.get_messages(conv_id)
+    row_counts = {}
     for msg in messages:
-        render_message(msg, store)
+        if msg.role == MessageRole.tool and msg.tool_call_id and msg.content:
+            try:
+                result = json.loads(msg.content)
+                if isinstance(result, dict) and isinstance(result.get("row_count"), int):
+                    row_counts[msg.tool_call_id] = result["row_count"]
+            except (json.JSONDecodeError, ValueError):
+                pass
+    round_nums = st.session_state.get("tool_call_rounds", {})
+    for msg in messages:
+        row_count = None
+        if msg.tool_calls and len(msg.tool_calls) == 1:
+            row_count = row_counts.get(msg.tool_calls[0].id)
+        render_message(msg, store, round_num=round_nums.get(msg.id), row_count=row_count)
 
 
 def add_user_message(conv_id: str, content: str, store: ConversationStore) -> Message:
@@ -117,11 +142,14 @@ def add_assistant_message(
     return msg
 
 
-def add_tool_message(conv_id: str, content: str, store: ConversationStore) -> Message:
+def add_tool_message(
+    conv_id: str, content: str, store: ConversationStore, tool_call_id: str | None = None
+) -> Message:
     msg = Message(
         conversation_id=conv_id,
         role=MessageRole.tool,
         content=content,
+        tool_call_id=tool_call_id,
     )
     store.add_message(msg)
     return msg

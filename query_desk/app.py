@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import difflib
 import importlib.util
 import json
 import logging
@@ -49,6 +50,18 @@ logging.basicConfig(
     stream=sys.stderr,
 )
 logger = logging.getLogger("query_desk")
+
+
+def _sql_diff(previous: str, current: str) -> str:
+    return "\n".join(
+        difflib.unified_diff(
+            previous.splitlines(),
+            current.splitlines(),
+            fromfile="previous.sql",
+            tofile="current.sql",
+            lineterm="",
+        )
+    )
 
 
 def _log_crash(exc: Exception, context: dict | None = None):
@@ -1583,6 +1596,11 @@ def _reflect_and_continue(
     Returns the number of additional tool calls executed.
     """
     extra_tools = 0
+    last_sql = {
+        result["tool"]: result.get("params", {}).get("sql", "")
+        for result in tool_results
+        if result.get("tool") == "run_sql"
+    }
     for _round in range(5):
         if st.session_state.cancel_requested:
             break
@@ -1674,7 +1692,14 @@ def _reflect_and_continue(
                 label=f"Round {_round + 1}/5 · running {tc.tool}…",
                 state="running",
             )
+            new_sql = tc.params.get("sql", "")
+            if tc.tool == "run_sql" and tc.tool in last_sql and new_sql != last_sql[tc.tool]:
+                response_placeholder.code(
+                    _sql_diff(last_sql[tc.tool], new_sql), language="diff"
+                )
             res = _execute_native_tool_call(tc, agent, conv_id, store)
+            if tc.tool == "run_sql":
+                last_sql[tc.tool] = new_sql
             tool_results.append(res)
             extra_tools += 1
 

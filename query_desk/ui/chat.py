@@ -57,7 +57,7 @@ def render_message(
                 if isinstance(result, dict) and "columns" in result:
                     df = pd.DataFrame(result.get("rows", []))
                     if not df.empty:
-                        st.dataframe(df, use_container_width=True)
+                        st.dataframe(df, width="stretch")
                         row_count = result.get("row_count", 0)
                         col_count = len(result.get("columns", []))
                         st.caption(f"{row_count:,} rows × {col_count} columns")
@@ -77,7 +77,7 @@ def render_message(
                         st.info(f"Query returned 0 rows × {col_count} columns.")
                 elif isinstance(result, dict) and "chart_json" in result:
                     fig = pio.from_json(json.dumps(result["chart_json"]))
-                    st.plotly_chart(fig, use_container_width=True, key=f"chart_{msg.id}")
+                    st.plotly_chart(fig, width="stretch", key=f"chart_{msg.id}")
                 elif isinstance(result, dict) and "error" in result:
                     st.error(f"❌ {result['error']}")
                 elif isinstance(result, dict) and "summary" in result:

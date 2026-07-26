@@ -1017,12 +1017,12 @@ def render_dataframe_toolbar(df: pd.DataFrame, sql: str | None, connection: str 
     ]
     cols = st.columns(4)
     with cols[0]:
-        with st.popover("📋 Copy", use_container_width=True):
+        with st.popover("📋 Copy", width="stretch"):
             csv_text = df.to_csv(index=False)
             st.code(csv_text, language="text")
             st.caption("Use the copy icon above the code block.")
     with cols[1]:
-        with st.popover("📤 Export", use_container_width=True):
+        with st.popover("📤 Export", width="stretch"):
             st.markdown("**Download**")
             unavailable_formats: list[str] = []
             available_formats: list[str] = []
@@ -1039,7 +1039,7 @@ def render_dataframe_toolbar(df: pd.DataFrame, sql: str | None, connection: str 
                     data,
                     fname,
                     mime,
-                    use_container_width=True,
+                    width="stretch",
                     key=f"dl_{fmt}",
                     disabled=dependency_error is not None,
                     help=dependency_error,
@@ -1067,7 +1067,7 @@ def render_dataframe_toolbar(df: pd.DataFrame, sql: str | None, connection: str 
             st.session_state.show_chart_panel = not st.session_state.get("show_chart_panel", False)
             st.rerun()
     with cols[3]:
-        with st.popover("⚙️ Actions", use_container_width=True):
+        with st.popover("⚙️ Actions", width="stretch"):
             if sql:
                 st.markdown("**Save Query**")
                 sq_name = st.text_input(
@@ -1253,7 +1253,7 @@ def render_chart_controls(df: pd.DataFrame, conv_id: str):
 
     fig = build_chart(df, cfg)
     if fig:
-        st.plotly_chart(fig, use_container_width=True, key=f"plot_{conv_id}")
+        st.plotly_chart(fig, width="stretch", key=f"plot_{conv_id}")
         pin_cols = st.columns([1, 3])
         with pin_cols[0]:
             if secondary("📌 Pin", key=f"pin_{conv_id}", help="Save this chart to the gallery"):
@@ -1870,7 +1870,7 @@ def _handle_llm_query(
     last_df, last_sql, last_conn = _get_last(conv_id)
     if last_df is not None:
         with st.expander("📊 Results & Charts", expanded=True):
-            st.dataframe(last_df, use_container_width=True, height=250)
+            st.dataframe(last_df, width="stretch", height=250)
             render_dataframe_toolbar(last_df, last_sql, last_conn)
             render_chart_controls(last_df, conv_id)
             st.markdown("**💡 Suggested next:**")
@@ -1947,7 +1947,7 @@ def _render_empty_state():
             st.toast("Open the Data tab → Connections to add a database", icon="🔌")
             st.rerun()
     with primary_cols[1]:
-        with st.popover("📤 Upload a file", use_container_width=True):
+        with st.popover("📤 Upload a file", width="stretch"):
             uploaded = st.file_uploader(
                 "CSV or Parquet", type=["csv", "parquet", "pq"], key="empty_state_upload"
             )
@@ -2018,7 +2018,7 @@ def _render_empty_state():
                     st.rerun()
                 else:
                     st.error("Failed to load samples")
-        with st.popover("Load a single sample", use_container_width=False):
+        with st.popover("Load a single sample", width="content"):
             for label in SAMPLE_DATASETS:
                 tname = safe_table_name(label)
                 in_use = tname in existing
@@ -2138,7 +2138,7 @@ def _render_dashboard(store: ConversationStore):
                     import plotly.io as pio
 
                     fig = pio.from_json(ch.plotly_json)
-                    st.plotly_chart(fig, use_container_width=True, key=f"dash_{ch.id}")
+                    st.plotly_chart(fig, width="stretch", key=f"dash_{ch.id}")
                 except Exception:
                     st.caption("_Chart could not be rendered_")
                 if danger("Remove", key=f"dash_del_{ch.id}"):
@@ -2243,7 +2243,7 @@ def _render_app():
                 json.dumps(export, indent=2, default=str),
                 f"querydesk_conversation_{conv_id[:8]}.json",
                 "application/json",
-                use_container_width=True,
+                width="stretch",
                 key="export_conversation_btn",
             )
 

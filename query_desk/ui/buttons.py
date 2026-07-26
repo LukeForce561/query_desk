@@ -22,12 +22,12 @@ import streamlit as st
 
 def primary(label: str, key: str, **kw: Any) -> bool:
     """Forward-style action: exactly one per form/panel."""
-    return st.button(label, key=key, type="primary", use_container_width=True, **kw)
+    return st.button(label, key=key, type="primary", width="stretch", **kw)
 
 
 def secondary(label: str, key: str, **kw: Any) -> bool:
     """Supporting action: edit, toggle, refresh, compare, cancel, retry."""
-    return st.button(label, key=key, type="secondary", use_container_width=True, **kw)
+    return st.button(label, key=key, type="secondary", width="stretch", **kw)
 
 
 def danger(label: str, key: str, *, help: str | None = None, **kw: Any) -> bool:
@@ -45,7 +45,7 @@ def danger(label: str, key: str, *, help: str | None = None, **kw: Any) -> bool:
         label,
         key=key,
         type="secondary",
-        use_container_width=True,
+        width="stretch",
         help=help,
         **kw,
     )
@@ -59,15 +59,15 @@ def icon(glyph: str, key: str, *, help: str | None = None, **kw: Any) -> bool:
     """
     if help is None:
         raise ValueError(f"icon_button {key!r} requires help= text")
-    kw.setdefault("use_container_width", False)
+    kw.setdefault("width", "content")
     return st.button(glyph, key=key, help=help, **kw)
 
 
 def form_primary(label: str, **kw: Any) -> bool:
     """Primary form-submit button."""
-    return st.form_submit_button(label, type="primary", use_container_width=True, **kw)
+    return st.form_submit_button(label, type="primary", width="stretch", **kw)
 
 
 def form_secondary(label: str, **kw: Any) -> bool:
     """Secondary form-submit button."""
-    return st.form_submit_button(label, type="secondary", use_container_width=True, **kw)
+    return st.form_submit_button(label, type="secondary", width="stretch", **kw)

@@ -53,7 +53,7 @@ def render_dashboard_grid(conv_id: str | None, store):
                 elif item.plotly_json:
                     try:
                         fig = pio.from_json(item.plotly_json)
-                        st.plotly_chart(fig, use_container_width=True, key=f"dash_fig_{item.id}_{idx}")
+                        st.plotly_chart(fig, width="stretch", key=f"dash_fig_{item.id}_{idx}")
                     except Exception as exc:
                         st.error(f"Error rendering chart: {exc}")
 

@@ -454,7 +454,7 @@ def _render_nav():
     with cols[0]:
         if st.button(
             "💬 Chat",
-            use_container_width=True,
+            width="stretch",
             type="primary" if mode == "chat" else "secondary",
             key="nav_chat",
         ):
@@ -463,7 +463,7 @@ def _render_nav():
     with cols[1]:
         if st.button(
             "📊 Dashboard",
-            use_container_width=True,
+            width="stretch",
             type="primary" if mode == "dashboard" else "secondary",
             key="nav_dashboard",
         ):
@@ -563,7 +563,7 @@ def _render_chart_gallery(store: ConversationStore):
                     import plotly.io as pio
 
                     fig = pio.from_json(ch.plotly_json)
-                    st.plotly_chart(fig, use_container_width=True, key=f"gallery_{ch.id}")
+                    st.plotly_chart(fig, width="stretch", key=f"gallery_{ch.id}")
                 except Exception:
                     st.caption("_Chart could not be rendered_")
                 st.markdown("---")
@@ -1017,7 +1017,7 @@ def _render_model_row(store: ConversationStore, m: LLMModel, active: LLMModel | 
         if st.button(
             label,
             key=f"sel_model_{m.id}",
-            use_container_width=True,
+            width="stretch",
             type="primary" if is_active else "secondary",
             help=f"{m.provider_type} · {m.model or '(no model)'}",
         ):
@@ -1173,7 +1173,7 @@ def _render_conversation_card(conv: dict, *, is_current: bool, select_mode: bool
         if st.button(
             label,
             key=f"conv_open_{cid}",
-            use_container_width=True,
+            width="stretch",
             type="primary" if is_current else "secondary",
         ):
             opened = True
@@ -2258,7 +2258,7 @@ def _render_settings_backup(store: ConversationStore):
             payload,
             "querydesk_settings.json",
             "application/json",
-            use_container_width=True,
+            width="stretch",
             key="export_settings",
         )
 

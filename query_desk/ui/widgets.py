@@ -15,7 +15,7 @@ def segmented_control(options: list[str], *, key: str, default: str | None = Non
             if st.button(
                 opt,
                 key=f"{key}_seg_{i}",
-                use_container_width=True,
+                width="stretch",
                 type="primary" if opt == current else "secondary",
             ):
                 if st.session_state[state_key] != opt:
@@ -51,15 +51,15 @@ def bulk_toolbar(selected: list[str], *, key: str = "conv_bulk") -> str | None:
     cols = st.columns(4)
     action = None
     with cols[0]:
-        if st.button("📥 Archive", key=f"{key}_archive", use_container_width=True):
+        if st.button("📥 Archive", key=f"{key}_archive", width="stretch"):
             action = "archive"
     with cols[1]:
-        if st.button("🗑 Delete", key=f"{key}_delete", use_container_width=True):
+        if st.button("🗑 Delete", key=f"{key}_delete", width="stretch"):
             action = "delete"
     with cols[2]:
-        if st.button("📁 Move", key=f"{key}_move", use_container_width=True):
+        if st.button("📁 Move", key=f"{key}_move", width="stretch"):
             action = "move"
     with cols[3]:
-        if st.button("✕ Clear", key=f"{key}_clear", use_container_width=True):
+        if st.button("✕ Clear", key=f"{key}_clear", width="stretch"):
             action = "clear"
     return action

@@ -72,7 +72,7 @@ def render_table_browser(store, executor):
             st.warning(f"🔒 PII Columns Detected: {', '.join(f'`{c}`' for c in pii_cols)}")
 
     # Main Data Frame View
-    st.dataframe(df, use_container_width=True, height=420)
+    st.dataframe(df, width="stretch", height=420)
 
     # Control / Pagination Bar
     p_col1, p_col2, p_col3 = st.columns([4, 4, 4])

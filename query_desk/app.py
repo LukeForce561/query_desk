@@ -38,9 +38,12 @@ from query_desk.tools.schema_discovery import discover_schema
 from query_desk.tools.sql_executor import SQLExecutor
 from query_desk.ui.buttons import danger, primary, secondary
 from query_desk.ui.buttons import icon as icon_button
-from query_desk.ui.chat import add_assistant_message, add_tool_message, display_conversation
+from query_desk.ui.chat import add_assistant_message, add_tool_message, display_conversation, render_agent_cot_drawer
+from query_desk.ui.dashboard_view import render_dashboard_grid
 from query_desk.ui.sidebar import render_sidebar
 from query_desk.ui.styles import DARK_CSS
+from query_desk.ui.table_browser import render_table_browser
+
 from query_desk.viz.chart_editor import ChartConfig, build_chart
 from query_desk.viz.recommender import infer_types
 
@@ -1728,6 +1731,9 @@ def _handle_llm_query(
         with st.status(f"🤖 {model_label} thinking…", expanded=True) as status:
             try:
                 llm = get_llm_provider(llm_config)
+                # Stamp last_used_at on the model record for sidebar display
+                if isinstance(llm_config, LLMModel):
+                    store.touch_llm_model(llm_config.id)
                 # F8: LLM rate limiting — guard against runaway agent loops
                 allowed, retry_in = st.session_state.sql_executor.rate_limiter.check_llm()
                 if not allowed:
@@ -2186,9 +2192,23 @@ def _render_app():
         _reset_per_conversation_state(_active_conv)
         st.session_state._active_conv_id = _active_conv
 
-    if st.session_state.get("view_mode") == "dashboard":
-        _render_dashboard(store)
+    # Top View Navigation Bar
+    nav_view = st.radio(
+        "Main Navigation View",
+        options=["💬 Chat Workspace", "📊 Dashboard Grid", "🗃️ Data Table Browser"],
+        horizontal=True,
+        key="app_view_nav",
+        label_visibility="collapsed",
+    )
+
+    if nav_view == "📊 Dashboard Grid" or st.session_state.get("view_mode") == "dashboard":
+        render_dashboard_grid(st.session_state.current_conversation_id, store)
         return
+    elif nav_view == "🗃️ Data Table Browser":
+        executor = st.session_state.get("sql_executor")
+        render_table_browser(store, executor)
+        return
+
 
     conv_id = st.session_state.current_conversation_id
     conv = store.get_conversation(conv_id)

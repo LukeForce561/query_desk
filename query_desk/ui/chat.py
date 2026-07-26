@@ -153,3 +153,22 @@ def add_tool_message(
     )
     store.add_message(msg)
     return msg
+
+
+def render_agent_cot_drawer(steps: list[dict[str, str]]):
+    """Render intermediate ReAct execution & reasoning steps in a collapsible drawer."""
+    if not steps:
+        return
+    with st.expander("🤖 Agent Reasoning & Tool Execution Steps", expanded=True):
+        for idx, step in enumerate(steps, 1):
+            status = step.get("status", "running")
+            icon = "✅" if status == "done" else ("⏳" if status == "running" else "❌")
+            title = step.get("title", f"Step {idx}")
+            details = step.get("details", "")
+
+            st.markdown(f"**{icon} Step {idx}: {title}**")
+            if details:
+                st.caption(details)
+            if "sql" in step and step["sql"]:
+                st.code(step["sql"], language="sql")
+

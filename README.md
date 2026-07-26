@@ -1,6 +1,6 @@
 # QueryDesk ◈
 
-**Local-first, agentic BI harness.** Chat with your databases in natural language. Get answers as SQL, data frames, and smart charts.
+**Local-first, agentic BI harness.** Chat with your databases in natural language. Get answers as SQL, data frames, smart charts, saved queries, scheduled jobs, and plugins.
 
 ```
 pip install querydesk
@@ -10,14 +10,57 @@ querydesk
 
 ## Features
 
+### Core
 - **Natural Language Analytics** — Ask questions about your data, get SQL + results + charts
-- **Multi-Database** — Postgres, MySQL, SQLite, DuckDB, BigQuery, Snowflake, and more
+- **Multi-Database** — Postgres, MySQL, SQLite, DuckDB, BigQuery, Snowflake, MSSQL
 - **Local CSV/Parquet** — Load files instantly: `/load path/to/data.csv`
-- **Smart Charts** — Auto-recommended Plotly visualizations (line, bar, scatter, pie, heatmap)
-- **LLM Flexibility** — Ollama (local) or bring your own API key (OpenAI, Anthropic, Groq, Gemini)
-- **100% Local-First** — All data, credentials, and history stay on your machine
-- **Chat Persistence** — Conversations survive restarts (DuckDB-backed)
-- **Scheduled Jobs** — APScheduler for recurring queries (optional)
+- **LLM Flexibility** — Ollama (local) or bring your own API key (OpenAI, Anthropic, Groq, Gemini, DeepSeek, OpenRouter, Together)
+- **100% Local-First** — All data, credentials, and history stay on this machine
+
+### BI
+- **Chart Editor** — Pick chart type, X/Y/color columns, aggregation, title, and labels. No more guesswork from the LLM.
+- **Dashboards** — Pin charts to a dedicated dashboard view, then revisit them any time.
+- **Saved Queries** — Library of reusable SQL with tags; run them in one click.
+- **Result Comparison** — Pick two saved queries and see row-count, column, and numeric-delta diffs.
+- **Multi-format Export** — Download results as CSV, Parquet, Excel, JSON, or Markdown; save plots as PNG/SVG/PDF via Plotly's modebar.
+- **Conversation Export** — Full JSON export of any conversation (messages + results + charts).
+
+### Organization
+- **Folders + Tags** — Organize conversations; filter the sidebar by folder or tag.
+- **Pinning** — Pin important conversations to the top.
+- **Search** — Filter conversations by title or tag.
+
+### Safety
+- **Layered SQL defense** — `sqlparse` multi-statement rejection + allow-list + READ ONLY transactions + DDL/DML blocklist + no write-fallback.
+- **Per-connection limits** — Max rows, max seconds, hard ceiling of 50,000 rows.
+- **Rate limiting** — Sliding-window rate limits per connection (120 RPM) and globally for LLMs (60 RPM).
+- **Audit log** — Every SQL statement (agent, editor, jobs) is recorded with connection, source, row count, duration, and success.
+- **PII detection** — Column-name regex flags email/phone/SSN/credit-card/geo/etc. with word-boundary matching.
+- **Cost estimation** — Approximate per-response cost for OpenAI and Anthropic models.
+
+### Scheduling
+- **SQL Jobs** — Schedule recurring SQL queries with cron expressions.
+- **REST Jobs** — Schedule GET requests to external APIs.
+- **Retries** — Failed jobs retry automatically with exponential backoff (60s, 300s, 900s).
+- **Run history** — See last N runs per job with success/failure and previews.
+
+### Security
+- **Keyring API keys** — API keys are stored in the OS keychain (Keychain on macOS, Credential Manager on Windows, Secret Service on Linux). Falls back to the DuckDB store if keyring is unavailable.
+- **100% local** — No telemetry, no external services (except the LLM endpoint you configure).
+
+### Extensibility
+- **Plugins** — Add custom tools without forking the codebase. Four built-ins:
+  - `rest_api` — call any HTTP endpoint
+  - `python_transform` — run Python on the last result
+  - `notify` — send to webhooks/Slack (with PII masking)
+  - `render_viz` — render custom Plotly charts
+- **User plugins** — Drop `.py` files in `~/.querydesk/plugins/`. See `PLUGINS.md`.
+
+### UX
+- **Command palette** — Quick-access sidebar panel for common actions.
+- **Settings backup** — Export/import your connections and models as JSON.
+- **Responsive + dark theme** — Inter font, slate palette, subtle accents, mobile tweaks.
+- **Cancel button** — Stop streaming mid-generation.
 
 ## Quick Start
 
@@ -43,13 +86,18 @@ Open http://localhost:8501. Pick a model in the sidebar (Ollama or API key), add
 "Create a chart of daily revenue"
 ```
 
+### Try the Built-in Sample Data
+
+Click **📦 Load All Samples** on the empty state to load 3 deterministic datasets (sales orders, customers, web events).
+
 ## Commands
 
 | Command | Description |
 |---------|-------------|
-| `/load <path>` | Load CSV/Parquet into DuckDB for analysis |
-| `/sql <query>` | Run raw SQL against first connection |
-| `/export` | Export last results as CSV |
+| `/load <path>` | Load CSV/Parquet into the local DuckDB engine |
+| `/sql <query>` | Run raw SQL against the first connection |
+| `/sql <conn>: <query>` | Run SQL against a specific connection |
+| `/export` | Export last results (multi-format: CSV/Parquet/Excel/JSON/Markdown) |
 | `/new` | New conversation |
 | `/clear` | Clear current conversation |
 | `/help` | Show all commands |
@@ -58,21 +106,83 @@ Open http://localhost:8501. Pick a model in the sidebar (Ollama or API key), add
 
 ```
 query_desk/
-├── app.py                # Streamlit UI + prompt handler
-├── db.py                 # DuckDB persistence (conversations, connections)
-├── models.py             # Pydantic data models
-├── llm/                  # LLM providers (Ollama, OpenAI, Anthropic)
-├── tools/                # SQL executor, schema discovery, agent router
-├── viz/                  # Chart recommendation engine (Plotly)
-├── scheduler/            # APScheduler job manager
-└── ui/                   # CSS, chat renderer, sidebar components
+├── app.py                    # Streamlit entry point (main UI, prompt handler)
+├── db.py                     # ConversationStore (DuckDB persistence)
+├── models.py                 # Pydantic data models
+├── llm/                      # LLM providers (Ollama, OpenAI-compatible, Anthropic)
+│   ├── base.py               # Abstract LLMProvider + StreamChunk types
+│   ├── ollama_provider.py
+│   └── openai_compatible.py  # OpenAI + Anthropic + any OpenAI-compatible endpoint
+├── tools/                    # SQL executor, schema discovery, agent router
+│   ├── agent_router.py       # Tool dispatch (run_sql, generate_chart, list_tables, summarize, + plugins)
+│   ├── comparison.py         # DataFrame diff for saved-query comparison
+│   ├── context.py            # Schema compression + message window management
+│   ├── limits.py             # Rate limiter + query cost caps
+│   ├── safety.py             # sqlparse validation + READ ONLY session enforcement
+│   ├── schema_discovery.py
+│   ├── sql_executor.py       # SQLAlchemy engines + auto-LIMIT + cancellation
+│   └── connection_manager.py
+├── plugins/                  # Plugin system
+│   ├── __init__.py           # PluginRegistry, discovery
+│   └── builtins/             # rest_api, python_transform, notify, render_viz
+├── viz/                      # Chart editor (column pickers, aggregation) + heuristic recommender
+├── scheduler/                # APScheduler (SQL + REST jobs, retries, run history)
+├── ui/                       # Dark theme CSS, chat renderer, sidebar, button taxonomy
+├── utils/                    # OS keyring secrets + cost estimation
+├── data/                     # PII detection + follow-up suggestions + sample data
+└── __main__.py               # CLI entry point
 ```
 
-## Requirements
+## Configuration
 
-- Python 3.11+
-- Ollama (optional — for local LLM inference)
+QueryDesk stores its state in `~/.querydesk/`:
+
+```
+~/.querydesk/
+├── store.duckdb          # Conversations, messages, connections, models, jobs, audit log
+├── local_cache.duckdb    # User-loaded CSV/Parquet data (the "_local" engine)
+├── plugins/              # Drop custom plugins here
+└── results/              # Parquet files of last query results (per-conversation)
+```
+
+### Environment Variables
+
+- `HOME` — Standard. Determines `~/.querydesk/` location.
+
+## Safety
+
+QueryDesk is local-first and security-focused:
+
+- **No network calls except to your LLM endpoint.** Connections to databases stay on your machine.
+- **No telemetry.** No analytics, no crash reporting, no remote configuration.
+- **API keys in OS keychain.** When supported, keys are stored in the platform-native secure store. They fall back to encrypted DuckDB only if keyring is unavailable.
+- **Read-only SQL by default.** All agent and editor SQL goes through `sqlparse` validation + a verb allow-list (`SELECT`, `WITH`, `VALUES`, `SHOW`, `DESCRIBE`, `EXPLAIN`, `PRAGMA`). DDL/DML is blocked. Connections are pinned to READ ONLY where the dialect supports it.
+- **Query audit log.** Every SQL execution is recorded.
+- **License audit:** all runtime dependencies are MIT, Apache-2.0, BSD-3, or PSF. Zero AGPL/GPL/SSPL.
+
+## Development
+
+```bash
+# Install dev dependencies
+pip install -e ".[dev]"
+
+# Run tests
+pytest
+
+# Run with coverage
+pytest --cov=query_desk
+
+# Lint
+ruff check .
+ruff format .
+```
+
+See `CONTRIBUTING.md` for the full contribution guide.
+
+## Plugins
+
+QueryDesk ships with 4 built-in plugins and supports custom plugins. See `PLUGINS.md` for the plugin API and how to write your first plugin.
 
 ## License
 
-MIT — all runtime dependencies are MIT, Apache-2.0, BSD-3, or PSF. Zero AGPL/GPL/SSPL.
+MIT — see `LICENSE`.

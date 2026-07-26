@@ -40,7 +40,9 @@ def recommend_chart(df: pd.DataFrame, template: str = "plotly_dark") -> go.Figur
     if categorical_cols and numeric_cols:
         cat_col = categorical_cols[0]
         if df[cat_col].nunique() <= 6:
-            return px.pie(df, names=cat_col, values=numeric_cols[0], template=template).update_layout(
+            return px.pie(
+                df, names=cat_col, values=numeric_cols[0], template=template
+            ).update_layout(
                 margin=dict(l=20, r=20, t=30, b=20),
                 paper_bgcolor="rgba(0,0,0,0)",
                 font=dict(color="#f8fafc"),
@@ -53,7 +55,9 @@ def recommend_chart(df: pd.DataFrame, template: str = "plotly_dark") -> go.Figur
         )
 
     if len(numeric_cols) >= 2:
-        return px.scatter(df, x=numeric_cols[0], y=numeric_cols[1], template=template).update_layout(
+        return px.scatter(
+            df, x=numeric_cols[0], y=numeric_cols[1], template=template
+        ).update_layout(
             margin=dict(l=20, r=20, t=30, b=20),
             paper_bgcolor="rgba(0,0,0,0)",
             plot_bgcolor="rgba(0,0,0,0)",
@@ -79,7 +83,9 @@ def recommend_chart(df: pd.DataFrame, template: str = "plotly_dark") -> go.Figur
     return None
 
 
-def render_chart(df: pd.DataFrame, chart_type: str, template: str = "plotly_dark") -> go.Figure | None:
+def render_chart(
+    df: pd.DataFrame, chart_type: str, template: str = "plotly_dark"
+) -> go.Figure | None:
     types = infer_types(df)
     numeric_cols = [c for c, t in types.items() if t == "numeric"]
     temporal_cols = [c for c, t in types.items() if t == "datetime"]

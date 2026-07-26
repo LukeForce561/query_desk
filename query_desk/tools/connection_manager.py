@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import create_engine, text, inspect
+from sqlalchemy import create_engine, text
 
 from query_desk.models import Connection, DBConnectionConfig
 
@@ -18,7 +18,9 @@ class ConnectionManager:
         url = self._build_url(config)
         engine = create_engine(url, pool_pre_ping=True)
         self._engines[config.name] = engine
-        conn = Connection(name=config.name, dialect=config.dialect, connection_string=config.connection_string)
+        conn = Connection(
+            name=config.name, dialect=config.dialect, connection_string=config.connection_string
+        )
         return conn
 
     def get_engine(self, name: str) -> Any | None:

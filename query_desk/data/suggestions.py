@@ -1,38 +1,72 @@
 """Smart suggestion generator for follow-up questions."""
+
 from __future__ import annotations
 
 import re
-from typing import Any
 
 import pandas as pd
 
-
 _PII_PATTERNS = [
-    r"\bemail\b", r"\be[-_]?mail\b",
-    r"\bphone\b", r"\bphonenumber\b", r"\bmobile\b", r"\bcell\b", r"\btelephone\b",
-    r"\bssn\b", r"\bsocial security\b", r"\bsocialsecurity\b",
-    r"\bpassword\b", r"\bpasswd\b", r"\bpwd\b",
-    r"\bcredit card\b", r"\bcreditcard\b", r"\bcard number\b", r"\bcardnumber\b",
-    r"\bcc number\b", r"\bccnumber\b",
-    r"\bcvv\b", r"\bcvc\b",
-    r"\baddress\b", r"\bstreet\b", r"\bzip\b", r"\bpostal\b", r"\bpostcode\b",
-    r"\bmailing address\b", r"\bhome address\b", r"\bbilling address\b",
-    r"\bip address\b", r"\bipaddress\b", r"\bip\b(?![a-z])",
-    r"\buser agent\b", r"\buseragent\b",
-    r"\bdob\b", r"\bdate of birth\b", r"\bdateofbirth\b", r"\bbirthday\b",
-    r"\btax id\b", r"\btaxid\b", r"\bein\b", r"\bnational id\b",
+    r"\bemail\b",
+    r"\be[-_]?mail\b",
+    r"\bphone\b",
+    r"\bphonenumber\b",
+    r"\bmobile\b",
+    r"\bcell\b",
+    r"\btelephone\b",
+    r"\bssn\b",
+    r"\bsocial security\b",
+    r"\bsocialsecurity\b",
+    r"\bpassword\b",
+    r"\bpasswd\b",
+    r"\bpwd\b",
+    r"\bcredit card\b",
+    r"\bcreditcard\b",
+    r"\bcard number\b",
+    r"\bcardnumber\b",
+    r"\bcc number\b",
+    r"\bccnumber\b",
+    r"\bcvv\b",
+    r"\bcvc\b",
+    r"\baddress\b",
+    r"\bstreet\b",
+    r"\bzip\b",
+    r"\bpostal\b",
+    r"\bpostcode\b",
+    r"\bmailing address\b",
+    r"\bhome address\b",
+    r"\bbilling address\b",
+    r"\bip address\b",
+    r"\bipaddress\b",
+    r"\bip\b(?![a-z])",
+    r"\buser agent\b",
+    r"\buseragent\b",
+    r"\bdob\b",
+    r"\bdate of birth\b",
+    r"\bdateofbirth\b",
+    r"\bbirthday\b",
+    r"\btax id\b",
+    r"\btaxid\b",
+    r"\bein\b",
+    r"\bnational id\b",
     r"\bssn last\b",
-    r"\bpassport\b", r"\bdriver license\b", r"\bdriverlicense\b",
-    r"\bsecret\b", r"\bapi key\b", r"\bapikey\b", r"\btoken\b",
+    r"\bpassport\b",
+    r"\bdriver license\b",
+    r"\bdriverlicense\b",
+    r"\bsecret\b",
+    r"\bapi key\b",
+    r"\bapikey\b",
+    r"\btoken\b",
     r"\bauth(?!or)\b",
     r"\b(first name|last name|full name|given name|family name|surname)\b",
-    r"\busername\b", r"\buser name\b",
+    r"\busername\b",
+    r"\buser name\b",
     r"\b(device id|deviceid|mac address|macaddress|imei|imsi|udid|idfa|gaid)\b",
     r"\b(latitude|longitude|geo|location|gps coord)\b",
     r"\b(salary|compensation|income|wage|pay)\b",
     r"\b(medical|diagnosis|prescription|health)\b",
     r"\b(race|ethnicity|religion|gender|orientation)\b",
-] 
+]
 
 
 def has_pii(columns: list[dict]) -> list[str]:
@@ -64,12 +98,29 @@ def suggest_followups(
     non_numeric = [c for c in cols if c not in numeric and c not in temporal]
     categorical = [c for c in non_numeric if df[c].nunique() < max(20, len(df) * 0.1)]
     id_like = [c for c in non_numeric if c not in categorical]
-    pii_set = {p.lower() for p in [
-        "email", "phone", "ssn", "password", "address", "ip",
-        "credit card", "card number", "cvv", "dob", "birthday",
-        "passport", "driver license", "secret", "api key", "token",
-        "user agent", "tax id",
-    ]}
+    pii_set = {
+        p.lower()
+        for p in [
+            "email",
+            "phone",
+            "ssn",
+            "password",
+            "address",
+            "ip",
+            "credit card",
+            "card number",
+            "cvv",
+            "dob",
+            "birthday",
+            "passport",
+            "driver license",
+            "secret",
+            "api key",
+            "token",
+            "user agent",
+            "tax id",
+        ]
+    }
 
     if temporal and numeric:
         suggestions.append(f"Show {numeric[0]} trends by {temporal[0]}")
@@ -93,9 +144,11 @@ def suggest_followups(
         if numeric:
             suggestions.append(f"Summarize `{numeric[0]}` (min, max, average)")
         else:
-            suggestions.append(f"Show first 10 rows of {table_name}" if table_name else "Show top 10 rows")
+            suggestions.append(
+                f"Show first 10 rows of {table_name}" if table_name else "Show top 10 rows"
+            )
 
-    return suggestions[:4] 
+    return suggestions[:4]
 
 
 def explain_error(err: str, schema: list[dict] | None = None) -> str:

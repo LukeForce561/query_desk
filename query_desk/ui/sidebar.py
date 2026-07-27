@@ -875,10 +875,42 @@ def _render_cloud_section(
                 _render_cloud_form_body(store)
 
 
+def _same_provider_siblings(store: ConversationStore, provider_type: str, base_url: str) -> list[LLMModel]:
+    """Return saved cloud models that share the same provider (or base URL for Custom).
+
+    Used by the cloud form to auto-pull a key when the user adds a new model
+    of a provider they already configured. Excludes Ollama (local, no key)
+    and the model being edited.
+    """
+    saved = [m for m in store.list_llm_models() if m.provider_type != "ollama"]
+    if provider_type == "openai_compatible" and base_url:
+        # Custom endpoints share keys by base URL, not provider type
+        norm = base_url.rstrip("/").lower()
+        return [m for m in saved if (m.base_url or "").rstrip("/").lower() == norm]
+    return [m for m in saved if m.provider_type == provider_type]
+
+
 def _render_cloud_form_body(store: ConversationStore, editing: LLMModel | None = None):
-    """Shared body for cloud form: preset, URL/key overrides, model, temp/tokens."""
+    """Shared body for cloud form: preset, URL/key overrides, model, temp/tokens.
+
+    Improvements over the legacy form:
+
+    1. When the user changes the Provider selectbox on **add** (not edit),
+       the Base URL is auto-prefilled with that provider's default. Edit
+       mode preserves the user-entered URL so we never silently overwrite
+       a custom endpoint.
+    2. Known-models list always reflects the currently selected provider,
+       and clicking a known model copies it into the model field via a
+       "Use" button (one click instead of a copy-paste round trip).
+    3. Key-clone from same-provider siblings: if the user leaves the API
+       key blank, the form offers to clone the key from any sibling model
+       sharing the same provider (or base URL for Custom). The user must
+       explicitly opt in via a checkbox — the actual key is never
+       pre-entered into the password field.
+    """
     is_edit = editing is not None
     preset_names = list(_PROVIDER_PRESETS.keys())
+    form_scope = editing.id if is_edit else "new"
     if is_edit:
         for i, p in enumerate(preset_names):
             if _PROVIDER_PRESETS[p]["provider_type"] == editing.provider_type:
@@ -889,18 +921,48 @@ def _render_cloud_form_body(store: ConversationStore, editing: LLMModel | None =
     else:
         default_idx = 0
 
+    # Track the previously-selected provider across reruns so we can detect
+    # when the user picks a new one and pre-fill the Base URL field.
+    prev_preset_key = f"cloud_prev_preset_{form_scope}"
+    base_url_key = f"cloud_url_{form_scope}"
+    model_field_key = f"cloud_model_{form_scope}"
+
     preset = st.selectbox(
         "Provider",
         preset_names,
         index=default_idx,
-        key=f"cloud_preset_{editing.id if editing else 'new'}",
+        key=f"cloud_preset_{form_scope}",
     )
     preset_cfg = _PROVIDER_PRESETS[preset]
 
+    # ── Provider change → auto-prefill Base URL (add mode only) ──────────
+    prev_preset = st.session_state.get(prev_preset_key)
+    if not is_edit and prev_preset != preset:
+        # The user just switched providers; seed the Base URL field with the
+        # preset default. The text_input below picks up the new value via its
+        # session_state key. We also seed the model name with the preset's
+        # default model so the user has a sensible starting point.
+        st.session_state[base_url_key] = preset_cfg["base_url"]
+        if not st.session_state.get(model_field_key, "").strip():
+            st.session_state[model_field_key] = preset_cfg["model"]
+    st.session_state[prev_preset_key] = preset
+
+    # On edit, never auto-overwrite; otherwise fall back to the preset default.
+    if is_edit:
+        default_base_url = editing.base_url or ""
+        default_model = editing.model or preset_cfg["model"]
+    else:
+        default_base_url = (
+            st.session_state.get(base_url_key) or preset_cfg["base_url"]
+        )
+        default_model = (
+            st.session_state.get(model_field_key) or preset_cfg["model"]
+        )
+
     model_name = st.text_input(
         "Model",
-        value=(editing.model if editing else "") or preset_cfg["model"],
-        key=f"cloud_model_{editing.id if editing else 'new'}",
+        value=default_model,
+        key=model_field_key,
         placeholder="gpt-4o, claude-3-5-sonnet, …",
         help=(
             "Pick a model name your provider actually serves. Examples:\n"
@@ -910,14 +972,22 @@ def _render_cloud_form_body(store: ConversationStore, editing: LLMModel | None =
             "Click the 🔗 button after saving to verify via the server."
         ),
     )
+
+    # ── Known-models list: always reflects the current provider ──────────
     known = _KNOWN_MODELS.get(preset) or []
     if known:
         with st.expander(f"📋 Known {preset} models ({len(known)})", expanded=False):
-            st.caption("Click to copy into the Model field above.")
+            st.caption("Click **Use** to load a model into the field above.")
             for km in known:
-                st.code(km, language=None)
+                cols = st.columns([5, 1])
+                with cols[0]:
+                    st.code(km, language=None)
+                with cols[1]:
+                    if st.button("Use", key=f"cloud_known_use_{form_scope}_{km}", width="content"):
+                        st.session_state[model_field_key] = km
+                        st.rerun()
 
-    name_key = f"cloud_name_{editing.id if editing else 'new'}"
+    name_key = f"cloud_name_{form_scope}"
     display_name = st.text_input(
         "Display name",
         value=(editing.name if editing else "") or f"{preset}: {model_name or preset_cfg['model']}",
@@ -925,39 +995,83 @@ def _render_cloud_form_body(store: ConversationStore, editing: LLMModel | None =
         placeholder="My Model",
     )
 
-
     base_url = st.text_input(
         "Base URL",
-        value=(editing.base_url if editing else "") or preset_cfg["base_url"],
-        key=f"cloud_url_{editing.id if editing else 'new'}",
+        value=default_base_url,
+        key=base_url_key,
         placeholder="https://api.example.com/v1",
     )
 
+    # ── API key + clone-from-same-provider ────────────────────────────────
     existing_key = (editing.api_key if editing else "") or ""
     show_key = st.checkbox(
-        "Show key", value=False, key=f"cloud_showkey_{editing.id if editing else 'new'}"
+        "Show key", value=False, key=f"cloud_showkey_{form_scope}"
     )
-    # Standard "leave empty to keep current" pattern: never prefill the field
-    # with the actual key (or a bullet mask). On edit, an empty submit means
-    # "keep the existing key"; a non-empty value replaces it. The previous
-    # bullet-mask prefill silently forwarded the OLD key when a user changed
-    # providers without re-entering the key, which produced HTTP 401s.
     if editing and existing_key:
         key_placeholder = "Leave empty to keep current key"
-        key_help = "Stored locally only (DuckDB at ~/.querydesk/store.duckdb)."
+        key_help = (
+            "Stored locally only (DuckDB at ~/.querydesk/store.duckdb).\n"
+            "Leave blank to keep the existing key."
+        )
     else:
         key_placeholder = "sk-…"
         key_help = "Stored locally only (DuckDB at ~/.querydesk/store.duckdb)."
+
     api_key = st.text_input(
         "API key",
         value="",
         type="default" if show_key else "password",
-        key=f"cloud_key_{editing.id if editing else 'new'}",
+        key=f"cloud_key_{form_scope}",
         placeholder=key_placeholder,
         help=key_help,
     )
     if editing and not (api_key or "").strip():
         api_key = existing_key
+
+    # Sibling-key clone — surfaces the option without leaking the key into
+    # the field. The user must explicitly opt in and click "Clone from …".
+    siblings = _same_provider_siblings(store, preset_cfg["provider_type"], base_url)
+    sibling_for_clone: LLMModel | None = None
+    if not is_edit and siblings and not (api_key or "").strip():
+        st.caption(
+            f"🔑 Found {len(siblings)} other "
+            f"{preset if preset != 'Custom' else 'endpoint'} model(s) with a stored key."
+        )
+        clone_cols = st.columns([3, 1])
+        with clone_cols[0]:
+            sibling_options = {
+                f"{s.name} ({s.model})": s for s in siblings
+            }
+            chosen_label = st.selectbox(
+                "Reuse key from",
+                options=[""] + list(sibling_options.keys()),
+                index=0,
+                key=f"cloud_clone_pick_{form_scope}",
+                label_visibility="collapsed",
+            )
+            sibling_for_clone = sibling_options.get(chosen_label) if chosen_label else None
+        with clone_cols[1]:
+            clone_clicked = st.button(
+                "🔑 Clone key",
+                key=f"cloud_clone_btn_{form_scope}",
+                disabled=sibling_for_clone is None,
+                help="Copy the stored key from the selected sibling into the field above.",
+                width="content",
+            )
+            if clone_clicked and sibling_for_clone is not None:
+                # Pull the key from store and write into the text_input widget.
+                st.session_state[f"cloud_key_{form_scope}"] = sibling_for_clone.api_key or ""
+                # Also force "Show key" on so the user can verify what they got.
+                st.session_state[f"cloud_showkey_{form_scope}"] = True
+                st.toast(
+                    f"🔑 Cloned key from {sibling_for_clone.name}",
+                    icon="✅",
+                )
+                st.rerun()
+    elif not is_edit and not siblings:
+        st.caption(
+            f"ℹ️ No other {preset} models saved yet — you'll be the first key on file."
+        )
 
     cols = st.columns(2)
     with cols[0]:
@@ -967,7 +1081,7 @@ def _render_cloud_form_body(store: ConversationStore, editing: LLMModel | None =
             2.0,
             editing.temperature if editing else 0.3,
             0.05,
-            key=f"cloud_temp_{editing.id if editing else 'new'}",
+            key=f"cloud_temp_{form_scope}",
         )
     with cols[1]:
         max_tokens = st.slider(
@@ -976,7 +1090,7 @@ def _render_cloud_form_body(store: ConversationStore, editing: LLMModel | None =
             131072,
             editing.max_tokens if editing else 4096,
             128,
-            key=f"cloud_tok_{editing.id if editing else 'new'}",
+            key=f"cloud_tok_{form_scope}",
         )
 
     btn_cols = st.columns([1, 1])
@@ -986,7 +1100,10 @@ def _render_cloud_form_body(store: ConversationStore, editing: LLMModel | None =
             if not model_name.strip():
                 st.error("Model name is required")
             elif not (api_key or "").strip():
-                st.error("API key is required")
+                st.error(
+                    "API key is required — paste one or click 🔑 Clone key "
+                    "to reuse a sibling's key."
+                )
             else:
                 new = LLMModel(
                     id=editing.id if is_edit else str(uuid.uuid4()),

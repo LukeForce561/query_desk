@@ -32,6 +32,10 @@ def set_credential(key: str, value: str | None) -> bool:
     try:
         if value:
             keyring.set_password(SERVICE_NAME, key, value)
+            readback = keyring.get_password(SERVICE_NAME, key)
+            if readback != value:
+                logger.warning("keyring verification failed for %s", key)
+                return False
         else:
             try:
                 keyring.delete_password(SERVICE_NAME, key)
@@ -41,6 +45,7 @@ def set_credential(key: str, value: str | None) -> bool:
     except Exception as e:
         logger.warning("keyring store failed for %s: %s", key, e)
         return False
+
 
 
 def get_credential(key: str) -> str | None:

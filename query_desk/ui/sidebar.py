@@ -361,7 +361,13 @@ def render_sidebar(store: ConversationStore) -> LLMModel | None:
             unsafe_allow_html=True,
         )
 
-        _render_nav()
+        # The canvas-first view strip (``st.pills`` rendered by the
+        # orchestrator above the canvas) replaces the legacy Chat/Dashboard
+        # toggle that lived here. Keeping ``_render_nav`` would create a
+        # duplicate ``nav_chat`` / ``nav_dashboard`` widget key on every
+        # rerun, so it is intentionally omitted in the canvas-first build.
+        # ``_render_nav`` remains available for callers who want the legacy
+        # behaviour.
 
         tab_chat, tab_data, tab_tools = st.tabs(["💬 Chat", "📊 Data", "⚙️ Tools"])
 
@@ -894,13 +900,13 @@ def _render_cloud_form_body(store: ConversationStore, editing: LLMModel | None =
                 st.code(km, language=None)
 
     name_key = f"cloud_name_{editing.id if editing else 'new'}"
-    st.session_state.pop(name_key, None)
     display_name = st.text_input(
         "Display name",
         value=(editing.name if editing else "") or f"{preset}: {model_name or preset_cfg['model']}",
         key=name_key,
         placeholder="My Model",
     )
+
 
     base_url = st.text_input(
         "Base URL",

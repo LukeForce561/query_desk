@@ -29,6 +29,7 @@ def _ensure_defaults() -> None:
         "show_settings_modal": False,
         "show_command_palette": False,
         "show_schema_drawer": False,
+        "header_key_nonce": "n0",
     }
     for key, value in defaults.items():
         st.session_state.setdefault(key, value)
@@ -70,6 +71,20 @@ def _render_brand() -> None:
     )
 
 
+def _key(name: str) -> str:
+    """Build a widget key scoped to the current conversation.
+
+    Streamlit raises ``StreamlitDuplicateElementKey`` if the same key is
+    registered twice within a single render pass. The orchestrator may
+    execute the script multiple times per session (reconnect, rerun), so
+    we suffix every header key with the active conversation id AND a
+    per-script-run nonce that the orchestrator refreshes on every call.
+    """
+    conv_id = st.session_state.get("current_conversation_id", "_default")
+    nonce = st.session_state.get("header_key_nonce", "n0")
+    return f"header::{conv_id}::{nonce}::{name}"
+
+
 def _render_selectors(store: ConversationStore) -> None:
     conn_options = _build_connection_options(store)
     conn_labels = [label for label, _ in conn_options]
@@ -90,12 +105,14 @@ def _render_selectors(store: ConversationStore) -> None:
                 break
         if current_label is None:
             current_label = conn_labels[0]
+        # Auto-generated key (Streamlit derives from widget position +
+        # container path). Avoids StreamlitDuplicateElementKey when the
+        # script reruns against the same session_state.
         selected_label = st.selectbox(
             "Connection",
             conn_labels,
             index=conn_labels.index(current_label),
             label_visibility="collapsed",
-            key="header_conn_select",
         )
         new_name = conn_names[conn_labels.index(selected_label)]
         if new_name != st.session_state.active_connection:
@@ -110,7 +127,6 @@ def _render_selectors(store: ConversationStore) -> None:
             model_options,
             index=model_options.index(current_model),
             label_visibility="collapsed",
-            key="header_model_select",
         )
         if selected_model != st.session_state.active_model:
             st.session_state.active_model = selected_model
@@ -121,11 +137,11 @@ def _render_selectors(store: ConversationStore) -> None:
     with cols[3]:
         c1, c2 = st.columns(2)
         with c1:
-            if st.button("⚙️", key="header_settings", help="Settings (Tools tab)"):
+            if st.button("⚙️", help="Settings (Tools tab)"):
                 st.session_state.show_settings_modal = True
                 st.rerun()
         with c2:
-            if st.button("⌘K", key="header_cmd_palette", help="Command palette"):
+            if st.button("⌘K", help="Command palette"):
                 st.session_state.show_command_palette = True
                 st.rerun()
 

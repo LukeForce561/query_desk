@@ -123,14 +123,29 @@ class TestProviderPresetsHaveBaseURL:
 
 
 class TestCloudFormImports:
-    """Smoke test: the upgraded form imports and accepts the expected signature."""
+    """Smoke test: the upgraded form imports and accepts the expected signature.
+
+    The form was split into two parts to satisfy Streamlit's "forms may
+    only contain form widgets" rule:
+
+    * ``_render_cloud_form_body`` — form-compatible widgets only (input
+      boxes, sliders, the Save/Cancel submit buttons).
+    * ``_render_cloud_helpers`` — regular ``st.button`` and ``st.selectbox``
+      widgets (known-models Use buttons, sibling-key clone UI) that must
+      live OUTSIDE the ``with st.form(...)`` block.
+    """
 
     def test_cloud_form_body_importable(self):
         from query_desk.ui.sidebar import _render_cloud_form_body
 
         assert callable(_render_cloud_form_body)
 
-    def test_form_has_provider_prefill_branch(self):
+    def test_cloud_helpers_importable(self):
+        from query_desk.ui.sidebar import _render_cloud_helpers
+
+        assert callable(_render_cloud_helpers)
+
+    def test_form_body_has_provider_prefill_branch(self):
         """The form body must reference the previous-preset tracking keys.
 
         These are written/read to/from st.session_state to detect provider
@@ -145,6 +160,38 @@ class TestCloudFormImports:
         assert "cloud_prev_preset_" in source, "Provider-change detection missing"
         assert "cloud_url_" in source, "Base URL auto-prefill missing"
         assert "cloud_model_" in source, "Model default-seed missing"
+        # The form body must NOT contain regular ``st.button`` calls. Streamlit
+        # forbids non-form widgets inside ``with st.form(...)``; the
+        # ``st.form_submit_button`` is the only allowed button. We detect any
+        # stray ``st.button`` by checking that the only button-shaped call
+        # in the source is ``form_primary`` / ``form_secondary`` / a
+        # ``form_submit_button`` reference.
+        import re
+
+        button_calls = re.findall(r"\bst\.button\s*\(", source)
+        assert not button_calls, (
+            f"Form body contains forbidden st.button call(s): {button_calls!r}. "
+            "Move them to _render_cloud_helpers which renders OUTSIDE the form."
+        )
+
+    def test_form_body_uses_form_submit_buttons(self):
+        """The Save / Cancel buttons must be ``form_submit_button`` variants."""
+        import inspect
+
+        from query_desk.ui.sidebar import _render_cloud_form_body
+
+        source = inspect.getsource(_render_cloud_form_body)
+        assert "form_primary(" in source, (
+            "Form body must register a primary form-submit button."
+        )
+
+    def test_helpers_render_use_and_clone_buttons(self):
+        """The helpers function owns the buttons that cannot live in a form."""
+        import inspect
+
+        from query_desk.ui.sidebar import _render_cloud_helpers
+
+        source = inspect.getsource(_render_cloud_helpers)
         assert "cloud_known_use_" in source, "Known-models Use button missing"
         assert "cloud_clone_btn_" in source, "Key-clone button missing"
         assert "siblings" in source, "Sibling-key-clone branch missing"

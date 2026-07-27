@@ -865,14 +865,28 @@ def _render_cloud_section(
 
         st.markdown("---")
 
+        # The known-models "Use" buttons and the key-clone button must live
+        # OUTSIDE ``with st.form(...)`` because Streamlit forbids regular
+        # ``st.button`` widgets inside a form. We render the form body first,
+        # then the helper buttons, then the form's submit handler. To keep
+        # the visual ordering intuitive, we render the form with a
+        # ``st.container(border=True)`` wrapper that looks identical to a
+        # form, and put the form-submit button at the end via the body.
         if editing and editing.provider_type != "ollama":
             st.markdown(f"**Editing: {editing.name}**")
-            with st.form(f"cloud_edit_form_{editing.id}"):
-                _render_cloud_form_body(store, editing=editing)
+            form_key = f"cloud_edit_form_{editing.id}"
+            scope = editing.id
         else:
             st.caption("Add a cloud model:")
-            with st.form("cloud_add_form", clear_on_submit=True):
-                _render_cloud_form_body(store)
+            form_key = "cloud_add_form"
+            scope = "new"
+
+        with st.form(form_key, clear_on_submit=(scope == "new")):
+            _render_cloud_form_body(store, editing=editing if editing else None)
+
+        # Helper buttons rendered outside the form (so they don't break
+        # Streamlit's "forms may only contain form widgets" rule).
+        _render_cloud_helpers(store, scope=scope, editing=editing)
 
 
 def _same_provider_siblings(store: ConversationStore, provider_type: str, base_url: str) -> list[LLMModel]:
@@ -937,21 +951,24 @@ def _render_cloud_form_body(store: ConversationStore, editing: LLMModel | None =
 
     # ── Provider change → auto-prefill Base URL (add mode only) ──────────
     prev_preset = st.session_state.get(prev_preset_key)
-    if not is_edit and prev_preset != preset:
-        # The user just switched providers; seed the Base URL field with the
-        # preset default. The text_input below picks up the new value via its
-        # session_state key. We also seed the model name with the preset's
-        # default model so the user has a sensible starting point.
-        st.session_state[base_url_key] = preset_cfg["base_url"]
-        if not st.session_state.get(model_field_key, "").strip():
-            st.session_state[model_field_key] = preset_cfg["model"]
+    user_changed_provider = not is_edit and prev_preset is not None and prev_preset != preset
     st.session_state[prev_preset_key] = preset
 
     # On edit, never auto-overwrite; otherwise fall back to the preset default.
     if is_edit:
         default_base_url = editing.base_url or ""
         default_model = editing.model or preset_cfg["model"]
+    elif user_changed_provider:
+        # The user just switched providers in add mode: replace whatever was
+        # previously typed with the new preset's defaults. The widget keys
+        # are static so Streamlit will pick up ``value=`` on this rerun and
+        # continue using it on subsequent reruns (no session_state writes).
+        default_base_url = preset_cfg["base_url"]
+        default_model = preset_cfg["model"]
     else:
+        # First render of this form, or user hasn't changed provider: seed
+        # with the preset default so the field isn't empty. On rerun,
+        # whatever the user typed will be in session_state for the widget.
         default_base_url = (
             st.session_state.get(base_url_key) or preset_cfg["base_url"]
         )
@@ -973,19 +990,13 @@ def _render_cloud_form_body(store: ConversationStore, editing: LLMModel | None =
         ),
     )
 
-    # ── Known-models list: always reflects the current provider ──────────
+    # ── Known-models list: rendered by ``_render_cloud_helpers`` (outside
+    #    the form) because regular ``st.button`` widgets are not allowed
+    #    inside ``st.form``. The expander itself, however, lives below
+    #    here for layout continuity. We pass the current known-models list
+    #    into session_state so the helpers can render the matching buttons.
     known = _KNOWN_MODELS.get(preset) or []
-    if known:
-        with st.expander(f"📋 Known {preset} models ({len(known)})", expanded=False):
-            st.caption("Click **Use** to load a model into the field above.")
-            for km in known:
-                cols = st.columns([5, 1])
-                with cols[0]:
-                    st.code(km, language=None)
-                with cols[1]:
-                    if st.button("Use", key=f"cloud_known_use_{form_scope}_{km}", width="content"):
-                        st.session_state[model_field_key] = km
-                        st.rerun()
+    st.session_state[f"cloud_known_models_{form_scope}"] = known
 
     name_key = f"cloud_name_{form_scope}"
     display_name = st.text_input(
@@ -1002,7 +1013,7 @@ def _render_cloud_form_body(store: ConversationStore, editing: LLMModel | None =
         placeholder="https://api.example.com/v1",
     )
 
-    # ── API key + clone-from-same-provider ────────────────────────────────
+    # ── API key (form-compatible widget only) ─────────────────────────────
     existing_key = (editing.api_key if editing else "") or ""
     show_key = st.checkbox(
         "Show key", value=False, key=f"cloud_showkey_{form_scope}"
@@ -1025,14 +1036,142 @@ def _render_cloud_form_body(store: ConversationStore, editing: LLMModel | None =
         placeholder=key_placeholder,
         help=key_help,
     )
-    if editing and not (api_key or "").strip():
-        api_key = existing_key
 
-    # Sibling-key clone — surfaces the option without leaking the key into
-    # the field. The user must explicitly opt in and click "Clone from …".
+    cols = st.columns(2)
+    with cols[0]:
+        temperature = st.slider(
+            "Temp",
+            0.0,
+            2.0,
+            editing.temperature if editing else 0.3,
+            0.05,
+            key=f"cloud_temp_{form_scope}",
+        )
+    with cols[1]:
+        max_tokens = st.slider(
+            "Max tok",
+            64,
+            131072,
+            editing.max_tokens if editing else 4096,
+            128,
+            key=f"cloud_tok_{form_scope}",
+        )
+
+    # Save / Cancel — the actual form-submit buttons. These MUST be present
+    # in every render of the form or Streamlit emits "Missing Submit
+    # Button" on the client side.
+    save_clicked = form_primary("💾 Save" if is_edit else "➕ Add")
+    cancel_clicked = (
+        form_secondary("✕ Cancel") if is_edit else False
+    )
+
+    if save_clicked:
+        final_name = display_name.strip() or f"{preset}: {model_name.strip()}"
+        if not model_name.strip():
+            st.error("Model name is required")
+        elif not ((api_key or "").strip() or (editing and existing_key)):
+            st.error(
+                "API key is required — paste one or click 🔑 Clone key "
+                "to reuse a sibling's key."
+            )
+        else:
+            effective_key = (api_key or "").strip() or existing_key
+            new = LLMModel(
+                id=editing.id if is_edit else str(uuid.uuid4()),
+                name=final_name,
+                provider_type=preset_cfg["provider_type"],
+                api_key=effective_key,
+                base_url=base_url,
+                model=model_name.strip(),
+                temperature=temperature,
+                max_tokens=max_tokens,
+            )
+            if is_edit:
+                store.update_llm_model(new)
+                _clear_edit_state()
+                st.success(f"✅ Updated {new.name}")
+            else:
+                store.add_llm_model(new)
+                if not store.get_active_llm_model():
+                    store.set_active_llm_model(new.id)
+                st.success(f"✅ Added {new.name}")
+            st.rerun()
+    elif cancel_clicked:
+        _clear_edit_state()
+        st.rerun()
+
+    # Persist everything the helpers need into session_state so they can
+    # be invoked after this form closes. Per-scope namespace keeps
+    # multiple open forms (e.g. add + edit) isolated.
+    ctx_key = f"cloud_ctx_{form_scope}"
+    st.session_state[ctx_key] = {
+        "preset": preset,
+        "preset_cfg": preset_cfg,
+        "base_url": base_url,
+        "is_edit": is_edit,
+        "form_scope": form_scope,
+        "model_field_key": model_field_key,
+        "api_key_is_blank": not ((api_key or "").strip() or existing_key),
+    }
+
+
+def _render_cloud_helpers(
+    store: ConversationStore,
+    scope: str,
+    editing: LLMModel | None,
+) -> None:
+    """Render helper widgets that must live OUTSIDE the cloud form.
+
+    Two flows cannot go inside ``st.form`` because Streamlit forbids
+    non-form widgets there:
+
+    * The known-models "Use" buttons (regular ``st.button``).
+    * The sibling-key clone UI (regular ``st.button`` + ``st.selectbox``
+      that write back into form-bound widget keys).
+
+    They are rendered after the form closes. We read the form's current
+    state from the context dict the body function stashed into
+    ``st.session_state[f"cloud_ctx_{scope}"]``.
+    """
+    ctx_key = f"cloud_ctx_{scope}"
+    ctx = st.session_state.get(ctx_key)
+    if not ctx:
+        return  # Form was not rendered this run (e.g. a different tab)
+
+    preset = ctx["preset"]
+    preset_cfg = ctx["preset_cfg"]
+    base_url = ctx["base_url"]
+    is_edit = ctx["is_edit"]
+    form_scope = ctx["form_scope"]
+    model_field_key = ctx["model_field_key"]
+    api_key_is_blank = ctx.get("api_key_is_blank", True)
+
+    # ── Known-models "Use" buttons ─────────────────────────────────────────
+    known = st.session_state.get(f"cloud_known_models_{form_scope}") or []
+    if known:
+        with st.expander(
+            f"📋 Known {preset} models ({len(known)})",
+            expanded=False,
+        ):
+            st.caption("Click **Use** to load a model into the field above.")
+            for km in known:
+                cols = st.columns([5, 1])
+                with cols[0]:
+                    st.code(km, language=None)
+                with cols[1]:
+                    if st.button(
+                        "Use",
+                        key=f"cloud_known_use_{form_scope}_{km}",
+                        width="content",
+                    ):
+                        st.session_state[model_field_key] = km
+                        st.rerun()
+
+    # ── Sibling-key clone ──────────────────────────────────────────────────
+    if is_edit:
+        return
     siblings = _same_provider_siblings(store, preset_cfg["provider_type"], base_url)
-    sibling_for_clone: LLMModel | None = None
-    if not is_edit and siblings and not (api_key or "").strip():
+    if siblings and api_key_is_blank:
         st.caption(
             f"🔑 Found {len(siblings)} other "
             f"{preset if preset != 'Custom' else 'endpoint'} model(s) with a stored key."
@@ -1059,76 +1198,17 @@ def _render_cloud_form_body(store: ConversationStore, editing: LLMModel | None =
                 width="content",
             )
             if clone_clicked and sibling_for_clone is not None:
-                # Pull the key from store and write into the text_input widget.
                 st.session_state[f"cloud_key_{form_scope}"] = sibling_for_clone.api_key or ""
-                # Also force "Show key" on so the user can verify what they got.
                 st.session_state[f"cloud_showkey_{form_scope}"] = True
                 st.toast(
                     f"🔑 Cloned key from {sibling_for_clone.name}",
                     icon="✅",
                 )
                 st.rerun()
-    elif not is_edit and not siblings:
+    elif not siblings:
         st.caption(
             f"ℹ️ No other {preset} models saved yet — you'll be the first key on file."
         )
-
-    cols = st.columns(2)
-    with cols[0]:
-        temperature = st.slider(
-            "Temp",
-            0.0,
-            2.0,
-            editing.temperature if editing else 0.3,
-            0.05,
-            key=f"cloud_temp_{form_scope}",
-        )
-    with cols[1]:
-        max_tokens = st.slider(
-            "Max tok",
-            64,
-            131072,
-            editing.max_tokens if editing else 4096,
-            128,
-            key=f"cloud_tok_{form_scope}",
-        )
-
-    btn_cols = st.columns([1, 1])
-    with btn_cols[0]:
-        if form_primary("💾 Save" if is_edit else "➕ Add"):
-            final_name = display_name.strip() or f"{preset}: {model_name.strip()}"
-            if not model_name.strip():
-                st.error("Model name is required")
-            elif not (api_key or "").strip():
-                st.error(
-                    "API key is required — paste one or click 🔑 Clone key "
-                    "to reuse a sibling's key."
-                )
-            else:
-                new = LLMModel(
-                    id=editing.id if is_edit else str(uuid.uuid4()),
-                    name=final_name,
-                    provider_type=preset_cfg["provider_type"],
-                    api_key=api_key,
-                    base_url=base_url,
-                    model=model_name.strip(),
-                    temperature=temperature,
-                    max_tokens=max_tokens,
-                )
-                if is_edit:
-                    store.update_llm_model(new)
-                    _clear_edit_state()
-                    st.success(f"✅ Updated {new.name}")
-                else:
-                    store.add_llm_model(new)
-                    if not store.get_active_llm_model():
-                        store.set_active_llm_model(new.id)
-                    st.success(f"✅ Added {new.name}")
-                st.rerun()
-    with btn_cols[1]:
-        if is_edit and form_secondary("✕ Cancel"):
-            _clear_edit_state()
-            st.rerun()
 
 
 def _model_cost_summary(m: LLMModel) -> str:

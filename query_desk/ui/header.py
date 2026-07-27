@@ -130,10 +130,17 @@ def _render_selectors(store: ConversationStore) -> None:
         )
         if selected_model != st.session_state.active_model:
             st.session_state.active_model = selected_model
-            # Sync with the persisted active model record when possible
-            match = next((m for m in store.list_llm_models() if m.name == selected_model), None)
-            if match:
-                store.set_active_llm_model(match.id)
+            # Sync with the persisted active model record when possible.
+            # Wrap in try/except because concurrent reruns can race on the
+            # DuckDB write lock and raise ``TransactionException``; the
+            # session-state sync above is enough to keep the UI consistent
+            # even if the persisted active-id update fails.
+            try:
+                match = next((m for m in store.list_llm_models() if m.name == selected_model), None)
+                if match:
+                    store.set_active_llm_model(match.id)
+            except Exception:
+                pass
     with cols[3]:
         c1, c2 = st.columns(2)
         with c1:

@@ -759,9 +759,10 @@ def _render_ollama_section(
 
         saved = {m.model: m for m in store.list_llm_models() if m.provider_type == "ollama"}
         st.caption(f"✓ Running · {len(available)} model(s) installed")
-
-        if secondary("🔄 Refresh", key="ollama_refresh"):
-            st.rerun()
+        # Note: the legacy explicit "Refresh" button was removed because the
+        # Ollama cache auto-expires (``_OLLAMA_CACHE_TTL_S = 30``) and the
+        # button's ``st.rerun()`` collided with the renderer's expander
+        # state, raising ``StreamlitDuplicateElementKey``.
 
         unsaved = [m for m in available if m not in saved]
         if unsaved:
@@ -774,13 +775,30 @@ def _render_ollama_section(
                         unsafe_allow_html=True,
                     )
                 with cols[1]:
-                    if icon_button("➕", key=f"add_ollama_{m}", help=f"Save {m}"):
+                    # Hash the model name to keep the widget key
+                    # alphanumeric (model strings contain colons/slashes
+                    # which confuse Streamlit's key parser) AND scope to
+                    # the active conversation so a rerun across
+                    # session_state cannot collide.
+                    import hashlib as _hl
+
+                    conv = st.session_state.get("current_conversation_id", "default")
+                    safe = _hl.md5(m.encode()).hexdigest()[:10]
+                    if icon_button(
+                        "➕",
+                        key=f"add_ollama_{conv}_{safe}",
+                        help=f"Save {m}",
+                    ):
                         _add_ollama_model(store, m)
                         st.rerun()
             if len(unsaved) > 8:
                 st.caption(f"+ {len(unsaved) - 8} more — refresh to see all")
             if len(unsaved) > 1:
-                if primary(f"➕ Save all {len(unsaved)} models", key="save_all_ollama"):
+                conv = st.session_state.get("current_conversation_id", "default")
+                if primary(
+                    f"➕ Save all {len(unsaved)} models",
+                    key=f"save_all_ollama_{conv}",
+                ):
                     for m in unsaved:
                         _add_ollama_model(store, m, toast=False)
                     st.toast(f"✅ Saved {len(unsaved)} Ollama models", icon="➕")

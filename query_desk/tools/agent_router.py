@@ -10,6 +10,18 @@ from query_desk.plugins.access import is_enabled as _plugin_access_enabled
 from query_desk.tools.sql_executor import SQLExecutor
 from query_desk.viz.chart_editor import ChartConfig, build_chart
 
+SUPERVISED_PLUGINS: set[str] = {"notify", "rest_api"}
+
+
+def _session_active_connection() -> str:
+    """Read the active connection from Streamlit session state if available."""
+    try:
+        import streamlit as st
+
+        return st.session_state.get("active_connection", "_local") or "_local"
+    except Exception:
+        return "_local"
+
 
 class AgentRouter:
     def __init__(self, sql_executor: SQLExecutor, store=None, plugin_registry=None):
@@ -140,9 +152,9 @@ class AgentRouter:
                     defs.append(d)
         return defs
 
-    def execute_tool(self, tool_name: str, params: dict[str, Any]) -> dict[str, Any]:
+    def execute_tool(self, tool_name: str, params: dict[str, Any], force: bool = False) -> dict[str, Any]:
         if tool_name == "run_sql":
-            connection = params.get("connection", "")
+            connection = params.get("connection", "") or _session_active_connection()
             sql = params.get("sql", "")
             from query_desk.tools.safety import validate_read_only
 
@@ -154,6 +166,7 @@ class AgentRouter:
                 df = self.sql_executor.execute_to_df(connection, sql)
                 self._last_df = df
                 self._last_sql = sql
+                duration_ms = int((time.perf_counter() - t0) * 1000)
                 self._audit(connection, sql, len(df), t0, True, None)
                 return {
                     "success": True,
@@ -161,6 +174,8 @@ class AgentRouter:
                     "rows": df.head(50).to_dict(orient="records"),
                     "row_count": len(df),
                     "preview": df.head(10).to_string(),
+                    "duration_ms": duration_ms,
+                    "connection": connection,
                 }
             except Exception as e:
                 self._audit(connection, sql, 0, t0, False, str(e))
@@ -261,6 +276,24 @@ class AgentRouter:
                         "Re-enable it from the Tools → Plugins panel in the sidebar."
                     ),
                 }
+
+            # Supervised-plugin gating: side-effecting plugins return a
+            # pending state unless the user has approved or chosen
+            # "always allow" for this conversation.
+            if tool_name in SUPERVISED_PLUGINS and not force:
+                always_allowed = (
+                    self.store.get_always_allowed_plugins(self.conversation_id)
+                    if self.store is not None
+                    else {}
+                )
+                if not always_allowed.get(tool_name, False):
+                    return {
+                        "success": False,
+                        "pending_approval": True,
+                        "tool": tool_name,
+                        "params": params,
+                        "message": f"Plugin '{tool_name}' requires approval.",
+                    }
             from query_desk.plugins import PluginContext
 
             ctx = PluginContext(

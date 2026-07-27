@@ -1,4 +1,6 @@
 DARK_CSS = """
+
+
 <style>
 /* ═══════════════════════════════════════════════════════════════════════════
    DESIGN TOKENS — single source of truth for the entire app
@@ -536,3 +538,209 @@ div[data-testid="stExpander"] summary:hover {
 }
 </style>
 """
+
+
+CANVAS_EXPANSION_CSS = """
+<style>
+/* ═══════════════════════════════════════════════════════════════════════════
+   CANVAS-FIRST LAYOUT — full-width workspace for header / drawers / cards
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+/* Full-width canvas override */
+.main > div {
+    max-width: 100% !important;
+    padding: 0 24px 120px 24px !important;
+}
+
+/* Chat bubbles stay readable on wide screens */
+.stChatMessage[data-testid="chat-message-user"] .stChatMessageContent,
+.stChatMessage[data-testid="chat-message-assistant"] .stChatMessageContent {
+    max-width: 820px !important;
+    margin-left: auto;
+    margin-right: auto;
+}
+
+/* ── Top Header Bar ───────────────────────────────────────────────────── */
+.top-header-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    background: var(--bg-sidebar);
+    border-bottom: 1px solid var(--border-subtle);
+    padding: 10px 24px;
+    margin: -1rem -24px 20px -24px;
+    gap: 12px;
+    flex-wrap: wrap;
+}
+
+.top-header-bar .brand-mark {
+    font-size: 18px;
+    font-weight: 800;
+    color: var(--text-primary);
+    background: linear-gradient(135deg, #818cf8, #6366f1);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+    letter-spacing: -0.01em;
+}
+
+.header-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-default);
+    border-radius: var(--r-md);
+    padding: 4px 10px;
+    font-size: 12px;
+    color: var(--text-primary);
+    white-space: nowrap;
+}
+
+.header-pill .label {
+    color: var(--text-muted);
+    font-weight: 500;
+    margin-right: 4px;
+}
+
+/* ── Stacked Notebook Cards ──────────────────────────────────────────── */
+.notebook-card {
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--r-lg);
+    padding: 16px 18px;
+    margin: 0 auto 16px auto;
+    max-width: 820px;
+    box-shadow: 0 4px 20px rgba(0, 0, 0, 0.18);
+    transition: border-color var(--t);
+}
+
+.notebook-card:hover {
+    border-color: var(--border-default);
+}
+
+.notebook-card .card-header {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 11px;
+    color: var(--text-muted);
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    margin-bottom: 10px;
+    font-weight: 600;
+}
+
+/* ── Floating Bottom AI Command Console ──────────────────────────────── */
+.floating-command-bar {
+    position: fixed;
+    bottom: 24px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 720px;
+    max-width: 92vw;
+    background: rgba(18, 24, 38, 0.88);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+    border: 1px solid var(--border-focus);
+    border-radius: var(--r-lg);
+    padding: 6px 8px;
+    z-index: 999;
+    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5),
+                0 0 20px var(--accent-glow);
+}
+
+.floating-command-bar .stChatInputContainer {
+    background-color: transparent !important;
+    border: none !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+}
+
+.floating-command-bar .stChatInputContainer:focus-within {
+    border: none !important;
+    box-shadow: none !important;
+}
+
+/* ── Supervised Action Banner ─────────────────────────────────────────── */
+.supervised-action-banner {
+    background: var(--accent-soft);
+    border: 1px solid var(--accent);
+    border-radius: var(--r-md);
+    padding: 12px 16px;
+    margin: 8px 0 12px 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    max-width: 820px;
+    margin-left: auto;
+    margin-right: auto;
+}
+
+.supervised-action-banner .banner-meta {
+    font-size: 12px;
+    color: var(--text-primary);
+    font-weight: 500;
+}
+
+.supervised-action-banner code {
+    background: var(--bg-base);
+    padding: 2px 6px;
+    border-radius: 4px;
+    font-size: 11px;
+    color: var(--accent);
+}
+
+/* ── Data Diff Highlight Colors ───────────────────────────────────────── */
+.data-diff-added {
+    background-color: rgba(62, 207, 142, 0.18) !important;
+    color: #3ecf8e;
+    font-weight: 500;
+}
+
+.data-diff-removed {
+    background-color: rgba(239, 68, 68, 0.18) !important;
+    text-decoration: line-through;
+    color: #ef4444;
+}
+
+.data-diff-changed {
+    background-color: rgba(245, 166, 35, 0.18) !important;
+    color: #f5a623;
+}
+
+/* ── View Strip (compact pill nav) ────────────────────────────────────── */
+.view-strip {
+    max-width: 820px;
+    margin: 0 auto 16px auto;
+}
+
+@media (max-width: 768px) {
+    .top-header-bar {
+        padding: 8px 16px;
+        margin: -1rem -16px 16px -16px;
+    }
+    .floating-command-bar {
+        width: 96vw;
+        bottom: 12px;
+    }
+}
+</style>
+"""
+
+
+def get_theme_css(theme_name: str = "Midnight Indigo") -> str:
+    """Compose base + canvas CSS with the active theme palette applied."""
+    palette = THEME_PALETTES.get(theme_name, THEME_PALETTES["Midnight Indigo"])
+    base = (DARK_CSS + CANVAS_EXPANSION_CSS).replace(
+        "#6366f1", palette["accent"]
+    ).replace("#080b14", palette["bg"])
+    return base
+
+THEME_PALETTES = {
+    "Midnight Indigo": {"accent": "#6366f1", "bg": "#080b14"},
+    "Emerald Cyber": {"accent": "#3ecf8e", "bg": "#061810"},
+    "Amber Sunset": {"accent": "#f5a623", "bg": "#140e06"},
+    "Executive Light": {"accent": "#2563eb", "bg": "#f8fafc"},
+}
+

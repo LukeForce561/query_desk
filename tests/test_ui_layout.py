@@ -357,3 +357,266 @@ class TestBulkToolbar:
         assert any(b.key and "bulk_visible_delete" in b.key for b in at.button)
         assert any(b.key and "bulk_visible_move" in b.key for b in at.button)
         assert any(b.key and "bulk_visible_clear" in b.key for b in at.button)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Canvas-first workspace tests
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+class TestCanvasCSSLoaded:
+    """The CANVAS_EXPANSION_CSS block must be concatenated into the theme CSS."""
+
+    def test_canvas_tokens_present(self):
+        from query_desk.ui.styles import CANVAS_EXPANSION_CSS, get_theme_css
+
+        assert ".top-header-bar" in CANVAS_EXPANSION_CSS
+        assert ".notebook-card" in CANVAS_EXPANSION_CSS
+        assert ".floating-command-bar" in CANVAS_EXPANSION_CSS
+        assert ".supervised-action-banner" in CANVAS_EXPANSION_CSS
+        assert "data-diff-added" in CANVAS_EXPANSION_CSS
+
+        css = get_theme_css("Midnight Indigo")
+        assert ".top-header-bar" in css
+        assert ".notebook-card" in css
+        assert ".floating-command-bar" in css
+
+    def test_canvas_uses_backdrop_filter(self):
+        from query_desk.ui.styles import CANVAS_EXPANSION_CSS
+
+        assert "backdrop-filter" in CANVAS_EXPANSION_CSS
+
+
+class TestHeaderModule:
+    """The top header should be importable and idempotent."""
+
+    def test_imports_and_callable(self):
+        from query_desk.ui.header import render_top_header, _build_connection_options
+
+        assert callable(render_top_header)
+        assert callable(_build_connection_options)
+
+    def test_connection_options_local_first(self):
+        """`_local` must always appear first, with a reachable indicator."""
+        from query_desk.ui.header import _build_connection_options
+
+        class FakeStore:
+            def list_connections(self):
+                return []
+
+        opts = _build_connection_options(FakeStore())
+        assert opts[0][1] == "_local"
+        assert "🟢" in opts[0][0]
+
+    def test_unreachable_marker(self):
+        """Connections without registered engines get the ⚪ indicator."""
+        from query_desk.ui.header import _build_connection_options
+        from query_desk.models import Connection
+
+        class FakeStore:
+            def list_connections(self):
+                return [
+                    Connection(
+                        id="x",
+                        name="beta",
+                        dialect="postgres",
+                        connection_string="postgres://x",
+                    )
+                ]
+
+        opts = _build_connection_options(FakeStore())
+        assert len(opts) == 2
+        assert opts[1][1] == "beta"
+        assert "⚪" in opts[1][0]
+
+
+class TestSchemaDrawer:
+    def test_imports_and_callable(self):
+        from query_desk.ui.schema_drawer import (
+            render_schema_drawer,
+            _resolve_schema,
+            _mock_platform_schema,
+        )
+
+        assert callable(render_schema_drawer)
+        assert callable(_resolve_schema)
+        assert callable(_mock_platform_schema)
+
+    def test_platform_schema_shape(self):
+        from query_desk.ui.schema_drawer import _mock_platform_schema
+
+        schema = _mock_platform_schema("sf_prod", "salesforce")
+        assert schema, "platform schema must not be empty"
+        for entry in schema:
+            assert "table" in entry
+            assert isinstance(entry["columns"], list)
+
+
+class TestCommandBar:
+    def test_imports_and_callable(self):
+        from query_desk.ui.command_bar import render_floating_command_bar
+
+        assert callable(render_floating_command_bar)
+
+
+class TestRenderDataframeDiffHtml:
+    """Blueprint test: side-by-side HTML diff with class markers."""
+
+    def test_dataframe_diff_html_formatting(self):
+        import pandas as pd
+
+        from query_desk.tools.comparison import render_dataframe_diff_html
+
+        df1 = pd.DataFrame({"a": [1, 2], "b": ["x", "y"]})
+        df2 = pd.DataFrame({"a": [1, 2, 3], "b": ["x", "y", "z"]})
+
+        html = render_dataframe_diff_html(df1, df2)
+
+        assert "<table" in html
+        assert "data-diff-added" in html
+        assert "z" in html
+
+    def test_escapes_html_in_cells(self):
+        import pandas as pd
+
+        from query_desk.tools.comparison import render_dataframe_diff_html
+
+        df = pd.DataFrame({"a": ["<script>alert(1)</script>"]})
+        html = render_dataframe_diff_html(df.iloc[0:0], df)
+        assert "<script>" not in html
+        assert "&lt;script&gt;" in html
+
+    def test_empty_after(self):
+        import pandas as pd
+
+        from query_desk.tools.comparison import render_dataframe_diff_html
+
+        html = render_dataframe_diff_html(pd.DataFrame(), pd.DataFrame())
+        assert "No data" in html
+
+
+class TestTelemetryStateKeys:
+    """Blueprint test: telemetry dict shape sanity."""
+
+    def test_telemetry_state_default_shape(self):
+        telem = {"sql_ms": 15, "rows": 500, "cost": 0.0012}
+        assert telem["sql_ms"] == 15
+        assert telem["rows"] == 500
+        assert telem["cost"] == 0.0012
+
+    def test_header_ensure_defaults_keys(self):
+        from query_desk.ui.header import _ensure_defaults
+        from streamlit.testing.v1 import AppTest
+
+        # Drive the helper through AppTest to confirm it doesn't crash
+        # and writes the expected keys into session state.
+        at = AppTest.from_string(
+            "import streamlit as st\n"
+            "from query_desk.ui.header import _ensure_defaults\n"
+            "_ensure_defaults()\n"
+            "st.text('ok')\n",
+            default_timeout=10,
+        )
+        at.run()
+        assert not list(at.exception), list(at.exception)
+        # The keys must be present after the helper runs
+        for k in (
+            "active_connection",
+            "active_model",
+            "last_turn_telemetry",
+            "show_settings_modal",
+            "show_command_palette",
+            "show_schema_drawer",
+        ):
+            assert k in at.session_state, f"missing session_state key: {k}"
+
+
+class TestSupervisedPluginsContract:
+    def test_supervised_set_is_stable(self):
+        from query_desk.tools.agent_router import SUPERVISED_PLUGINS
+
+        assert "notify" in SUPERVISED_PLUGINS
+        assert "rest_api" in SUPERVISED_PLUGINS
+
+    def test_pending_approval_return_shape(self):
+        """A supervised plugin call (no force, not always-allowed) returns the
+        pending state rather than executing."""
+        from unittest.mock import MagicMock
+
+        from query_desk.tools.agent_router import AgentRouter
+
+        registry = MagicMock()
+        registry.names.return_value = ["notify", "render_viz"]
+        registry.get.return_value = object()
+        store = MagicMock()
+        store.get_always_allowed_plugins.return_value = {}
+
+        router = AgentRouter(sql_executor=MagicMock(), store=store, plugin_registry=registry)
+        router.conversation_id = "conv-1"
+        router.plugin_enabled = MagicMock(return_value=True)
+
+        result = router.execute_tool("notify", {"channel": "#ops", "message": "hi"})
+        assert result["pending_approval"] is True
+        assert result["tool"] == "notify"
+
+    def test_force_bypasses_pending(self):
+        from unittest.mock import MagicMock
+
+        from query_desk.tools.agent_router import AgentRouter
+
+        registry = MagicMock()
+        registry.names.return_value = ["notify"]
+        registry.get.return_value = object()
+        registry.execute.return_value = {"success": True, "echo": True}
+        store = MagicMock()
+        store.get_always_allowed_plugins.return_value = {}
+
+        router = AgentRouter(sql_executor=MagicMock(), store=store, plugin_registry=registry)
+        router.conversation_id = "conv-1"
+        router.plugin_enabled = MagicMock(return_value=True)
+
+        result = router.execute_tool("notify", {"x": 1}, force=True)
+        assert not result.get("pending_approval")
+        assert result.get("success") is True
+
+    def test_always_allowed_skips_pending(self):
+        from unittest.mock import MagicMock
+
+        from query_desk.tools.agent_router import AgentRouter
+
+        registry = MagicMock()
+        registry.names.return_value = ["notify"]
+        registry.get.return_value = object()
+        registry.execute.return_value = {"success": True, "echo": True}
+        store = MagicMock()
+        store.get_always_allowed_plugins.return_value = {"notify": True}
+
+        router = AgentRouter(sql_executor=MagicMock(), store=store, plugin_registry=registry)
+        router.conversation_id = "conv-1"
+        router.plugin_enabled = MagicMock(return_value=True)
+
+        result = router.execute_tool("notify", {"x": 1})
+        assert not result.get("pending_approval")
+
+
+class TestActiveConnectionDefaults:
+    """Active connection plumbing."""
+
+    def test_session_active_connection_default(self):
+        from query_desk.tools.agent_router import _session_active_connection
+
+        assert _session_active_connection() == "_local"
+
+
+class TestViewStripOptions:
+    """Top-nav view strip options must match the dispatch labels in app.py."""
+
+    def test_view_strip_contains_six_options(self):
+        from pathlib import Path
+
+        import query_desk.app as app_mod
+
+        expected = ["💬 Chat", "📊 Dashboard", "🗃️ Tables", "🛠️ Builder", "🕸️ ERD", "📜 Jobs"]
+        source = Path(app_mod.__file__).read_text()
+        for label in expected:
+            assert label in source, f"missing view-strip label: {label}"

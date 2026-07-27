@@ -301,6 +301,20 @@ class ConversationStore:
                     updated_at TIMESTAMP DEFAULT now()
                 )
             """)
+            self._conn.execute("""
+                CREATE TABLE IF NOT EXISTS plugin_approval_decisions (
+                    id TEXT PRIMARY KEY,
+                    conversation_id TEXT,
+                    plugin_name TEXT NOT NULL,
+                    decision TEXT NOT NULL,
+                    always_allow BOOLEAN DEFAULT FALSE,
+                    created_at TIMESTAMP DEFAULT now()
+                )
+            """)
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_plugin_approval_conv "
+                "ON plugin_approval_decisions(conversation_id, plugin_name)"
+            )
 
     def _migrate_plaintext_api_keys(self):
         """Move any plaintext api_key values from the DB into the OS keyring."""
@@ -1031,7 +1045,9 @@ class ConversationStore:
     def _row_to_llm_model(self, row) -> LLMModel:
         model_id = row[0]
         db_key = row[3]
-        api_key = get_credential(model_id) if not db_key else db_key
+        kr_key = get_credential(model_id)
+        api_key = kr_key if kr_key else db_key
+
         return LLMModel(
             id=model_id,
             name=row[1],
@@ -1190,6 +1206,53 @@ class ConversationStore:
         """Clear all stored settings (every plugin reverts to default-on)."""
         with self._write_lock:
             self._conn.execute("DELETE FROM plugin_settings")
+
+    # --- Plugin Approval Decisions ---
+
+    def log_plugin_decision(
+        self,
+        conversation_id: str | None,
+        plugin_name: str,
+        decision: str,
+        always_allow: bool = False,
+    ) -> None:
+        """Record an approve/reject decision for a supervised plugin call."""
+        with self._write_lock:
+            self._conn.execute(
+                "INSERT INTO plugin_approval_decisions "
+                "(id, conversation_id, plugin_name, decision, always_allow, created_at) "
+                "VALUES (?, ?, ?, ?, ?, now())",
+                (str(uuid.uuid4()), conversation_id, plugin_name, decision, bool(always_allow)),
+            )
+
+    def get_always_allowed_plugins(self, conversation_id: str | None) -> dict[str, bool]:
+        """Return ``{plugin_name: True}`` for plugins the user marked as always-allowed.
+
+        The most recent decision wins; we aggregate by max-always-allow per
+        plugin so a later "approve with always" promotes a previous reject.
+        """
+        if not conversation_id:
+            return {}
+        with self._write_lock:
+            rows = self._conn.execute(
+                "SELECT plugin_name, MAX(CAST(always_allow AS INT)) "
+                "FROM plugin_approval_decisions WHERE conversation_id = ? "
+                "GROUP BY plugin_name",
+                (conversation_id,),
+            ).fetchall()
+        return {name: bool(flag) for name, flag in rows if flag}
+
+    def get_recent_plugin_decisions(self, conversation_id: str, limit: int = 25) -> list[dict]:
+        """Return the most recent approve/reject decisions for the conversation."""
+        with self._write_lock:
+            rows = self._conn.execute(
+                "SELECT id, plugin_name, decision, always_allow, created_at "
+                "FROM plugin_approval_decisions WHERE conversation_id = ? "
+                "ORDER BY created_at DESC LIMIT ?",
+                (conversation_id, limit),
+            ).fetchall()
+        cols = ["id", "plugin_name", "decision", "always_allow", "created_at"]
+        return [dict(zip(cols, r)) for r in rows]
 
     def close(self):
         self._conn.close()

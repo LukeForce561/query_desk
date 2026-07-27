@@ -41,8 +41,14 @@ from query_desk.ui.buttons import icon as icon_button
 from query_desk.ui.chat import add_assistant_message, add_tool_message, display_conversation, render_agent_cot_drawer
 from query_desk.ui.dashboard_view import render_dashboard_grid
 from query_desk.ui.sidebar import render_sidebar
-from query_desk.ui.styles import DARK_CSS
+from query_desk.ui.styles import DARK_CSS, get_theme_css
 from query_desk.ui.table_browser import render_table_browser
+from query_desk.ui.query_builder import render_query_builder
+from query_desk.ui.erd_diagram import render_erd_diagram
+from query_desk.ui.components.command_palette import show_command_palette_modal
+from query_desk.ui.components.job_logs import render_job_log_inspector
+
+
 
 from query_desk.viz.chart_editor import ChartConfig, build_chart
 from query_desk.viz.recommender import infer_types
@@ -94,7 +100,7 @@ st.set_page_config(
     page_title="QueryDesk",
     page_icon="◈",
     layout="wide",
-    initial_sidebar_state="expanded",
+    initial_sidebar_state="collapsed",
 )
 
 
@@ -1107,12 +1113,19 @@ def render_dataframe_toolbar(df: pd.DataFrame, sql: str | None, connection: str 
             )
             conns = st.session_state.store.list_connections()
             conn_names = [c.name for c in conns]
+            default_idx = (
+                conn_names.index(st.session_state.sql_editor_conn)
+                if st.session_state.sql_editor_conn in conn_names
+                else (
+                    conn_names.index(st.session_state.get("active_connection", conn_names[0]))
+                    if st.session_state.get("active_connection") in conn_names
+                    else 0
+                )
+            )
             sel_conn = st.selectbox(
                 "Connection",
                 conn_names,
-                index=conn_names.index(st.session_state.sql_editor_conn)
-                if st.session_state.sql_editor_conn in conn_names
-                else 0,
+                index=default_idx,
                 key="sql_editor_conn_sel",
             )
             st.session_state.sql_editor_conn = sel_conn
@@ -1367,7 +1380,7 @@ def _handle_command(prompt: str, conv_id: str, store: ConversationStore):
                 conv_id, "No connections. Add one in the sidebar first.", store=store
             )
             return
-        conn_name = conns[0].name
+        conn_name = st.session_state.get("active_connection", conns[0].name)
         sql = args.strip()
         m = re.match(r"^([\w\-]+)\s*:\s*(.*)$", sql, re.DOTALL)
         if m and m.group(1) in {c.name for c in conns}:
@@ -1528,6 +1541,25 @@ def _execute_native_tool_call(
             "success": False,
             "error": f"Tool '{tc.tool}' crashed: {type(e).__name__}: {e}",
         }
+
+    # Intercept supervised-plugin pending state before persisting a tool
+    # result, so the UI can show Approve/Reject instead of "success".
+    if result.get("pending_approval"):
+        st.session_state["pending_action"] = {
+            "tool_call_id": tc.id,
+            "tool": result.get("tool", tc.tool),
+            "params": result.get("params", tc.params),
+        }
+        # Persist a placeholder assistant message that names the plugin so
+        # the chat canvas shows the in-flight action.
+        add_assistant_message(
+            conv_id,
+            f"⏳ Awaiting approval for supervised plugin `{tc.tool}`…",
+            tool_calls=[ToolCall(id=tc.id, tool=tc.tool, params=tc.params, result_summary="pending")],
+            store=store,
+        )
+        return {"tool": tc.tool, "params": tc.params, "pending_approval": True, **result}
+
     tc.result_summary = _safe_json(result, 300)
     add_tool_message(conv_id, _safe_json(result), store=store, tool_call_id=tc.id)
     if tc.tool == "run_sql" and result.get("success"):
@@ -1535,6 +1567,15 @@ def _execute_native_tool_call(
         _set_last(df, tc.params.get("sql", ""), conv_id, tc.params.get("connection"))
         if tc.params.get("sql"):
             _record_query(tc.params["sql"], conv_id)
+        # Update header telemetry from the latest successful SQL run
+        try:
+            st.session_state.last_turn_telemetry = {
+                "sql_ms": int(result.get("duration_ms", 0) or 0),
+                "rows": int(result.get("row_count", len(df)) or 0),
+                "cost": float(st.session_state.pop("_last_turn_cost", 0.0) or 0.0),
+            }
+        except Exception:
+            pass
     # Track python_transform executions so the UI can highlight them.
     if tc.tool == "python_transform" and result.get("success"):
         st.session_state.setdefault("code_executed_log", []).append(
@@ -1806,6 +1847,7 @@ def _handle_llm_query(
                     st.session_state.session_input_tokens += cost_info["input_tokens"]
                     st.session_state.session_output_tokens += cost_info["output_tokens"]
                     st.session_state.session_msg_count += 1
+                    st.session_state["_last_turn_cost"] = float(cost_info["total_cost_usd"] or 0.0)
                     if cost_info["priced"]:
                         st.caption(
                             f"💰 Last: ${cost_info['total_cost_usd']:.5f} "
@@ -2147,7 +2189,8 @@ def _render_dashboard(store: ConversationStore):
 
 
 def main():
-    st.markdown(DARK_CSS, unsafe_allow_html=True)
+    active_theme = st.session_state.get("ui_theme_name", "Midnight Indigo")
+    st.markdown(get_theme_css(active_theme), unsafe_allow_html=True)
     init_session_state()
 
     try:
@@ -2178,12 +2221,21 @@ def _render_app():
     from query_desk.platforms.store import set_active_store
 
     set_active_store(store)
-    # Phase 3: register the local SQLAlchemy engine so platform plugins can
-    # pin results as federated views (used by `pin_to_federation`).
     if "sql_executor" in st.session_state:
         from query_desk.platforms.federation import set_active_executor
 
         set_active_executor(st.session_state.sql_executor)
+
+    # Canvas-first: top header bar (idempotent + always safe)
+    from query_desk.ui.header import render_top_header
+
+    render_top_header(store)
+
+    # Schema drawer (slide-over; mounts inside st.sidebar)
+    from query_desk.ui.schema_drawer import render_schema_drawer
+
+    render_schema_drawer(store)
+
     active_model = render_sidebar(store)
 
     # Detect conversation change and reset transient UI state
@@ -2192,22 +2244,35 @@ def _render_app():
         _reset_per_conversation_state(_active_conv)
         st.session_state._active_conv_id = _active_conv
 
-    # Top View Navigation Bar
-    nav_view = st.radio(
-        "Main Navigation View",
-        options=["💬 Chat Workspace", "📊 Dashboard Grid", "🗃️ Data Table Browser"],
-        horizontal=True,
+    # Top View Navigation Bar (compact pill strip)
+    nav_view = st.pills(
+        "View",
+        options=["💬 Chat", "📊 Dashboard", "🗃️ Tables", "🛠️ Builder", "🕸️ ERD", "📜 Jobs"],
+        default="💬 Chat",
         key="app_view_nav",
         label_visibility="collapsed",
-    )
+    ) or "💬 Chat"
 
-    if nav_view == "📊 Dashboard Grid" or st.session_state.get("view_mode") == "dashboard":
+    if nav_view == "📊 Dashboard" or st.session_state.get("view_mode") == "dashboard":
         render_dashboard_grid(st.session_state.current_conversation_id, store)
         return
-    elif nav_view == "🗃️ Data Table Browser":
+    elif nav_view == "🗃️ Tables":
         executor = st.session_state.get("sql_executor")
         render_table_browser(store, executor)
         return
+    elif nav_view == "🛠️ Builder":
+        executor = st.session_state.get("sql_executor")
+        render_query_builder(store, executor, st.session_state.current_conversation_id)
+        return
+    elif nav_view == "🕸️ ERD":
+        executor = st.session_state.get("sql_executor")
+        render_erd_diagram(store, executor)
+        return
+    elif nav_view == "📜 Jobs":
+        render_job_log_inspector(store)
+        return
+
+
 
 
     conv_id = st.session_state.current_conversation_id
@@ -2261,11 +2326,13 @@ def _render_app():
             st.session_state.cancel_requested = True
             st.rerun()
 
+    # Pending supervised-plugin banner (renders Approve/Reject UI)
+    _render_pending_action(conv_id, store)
+
     pending = st.session_state.pop("pending_prompt", None)
-    prompt = st.chat_input(
-        "Ask about your data or type / to run a command...",
-        key=f"chat_input_{conv_id}",
-    )
+    from query_desk.ui.command_bar import render_floating_command_bar
+
+    prompt = render_floating_command_bar()
     if pending and not prompt:
         prompt = pending
     if prompt:
@@ -2291,6 +2358,62 @@ def _render_app():
                 f"{len(last_df):,} rows × {len(last_df.columns)} cols · `{last_sql or 'no SQL'}`"
             )
             _render_followup_chips(last_df, last_sql or "", conv_id)
+
+
+def _render_pending_action(conv_id: str, store: ConversationStore) -> None:
+    """Render the supervised-plugin approval banner if a pending action exists.
+
+    The pending state is written into ``st.session_state['pending_action']``
+    by ``_execute_native_tool_call`` whenever ``AgentRouter.execute_tool``
+    returns ``pending_approval=True``. Approve re-dispatches with
+    ``force=True`` and (optionally) marks the plugin as always-allowed for
+    this conversation. Reject records a tool failure so the ReAct loop
+    can continue with a reflective message.
+    """
+    pending = st.session_state.get("pending_action")
+    if not pending:
+        return
+
+    from query_desk.ui.chat import render_supervised_banner
+
+    tool = pending.get("tool", "?")
+    params = pending.get("params", {})
+    msg_id = pending.get("tool_call_id", "pending")
+
+    decision, always = render_supervised_banner(tool, params, msg_id)
+    if not decision:
+        return
+
+    if decision == "approve":
+        agent = st.session_state.get("agent_router")
+        if agent is not None:
+            agent.conversation_id = conv_id
+            try:
+                result = agent.execute_tool(tool, params, force=True)
+            except Exception as exc:
+                result = {"success": False, "error": str(exc)}
+            tc = ToolCall(
+                id=msg_id,
+                tool=tool,
+                params=params,
+                result_summary=_safe_json(result, 300),
+            )
+            add_assistant_message(conv_id, content=None, tool_calls=[tc], store=store)
+            add_tool_message(conv_id, _safe_json(result), store=store, tool_call_id=msg_id)
+            try:
+                store.log_plugin_decision(conv_id, tool, "approve", always_allow=always)
+            except Exception:
+                pass
+    elif decision == "reject":
+        rejection = {"success": False, "error": "User rejected execution"}
+        add_tool_message(conv_id, _safe_json(rejection), store=store, tool_call_id=msg_id)
+        try:
+            store.log_plugin_decision(conv_id, tool, "reject")
+        except Exception:
+            pass
+
+    st.session_state.pop("pending_action", None)
+    st.rerun()
 
 
 # We intentionally do NOT add a `if __name__ == "__main__": main()` guard here.

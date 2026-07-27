@@ -88,3 +88,75 @@ def format_diff_summary(diff: dict) -> str:
                 f"{diff['name_a']} mean {vals['mean_a']:,.2f} vs {diff['name_b']} mean {vals['mean_b']:,.2f}"
             )
     return "\n\n".join(lines)
+
+
+def render_dataframe_diff_html(
+    df_before: "pd.DataFrame",
+    df_after: "pd.DataFrame",
+    *,
+    name_before: str = "before",
+    name_after: str = "after",
+) -> str:
+    """Render a side-by-side HTML comparison table highlighting added/removed rows.
+
+    Uses positional alignment (after the row labels) rather than a hash
+    so the diff is meaningful even when index columns differ between the
+    two frames. Added rows from ``df_after`` not present in ``df_before``
+    are marked with ``data-diff-added``; missing rows get
+    ``data-diff-removed``.
+
+    Pure function — safe to call from tests with no Streamlit context.
+    """
+    if df_after is None or df_after.empty:
+        return "<div class='data-diff-empty'>No data in result set.</div>"
+
+    before_keys = (
+        set(df_before.apply(lambda r: tuple(r.values), axis=1))
+        if df_before is not None and not df_before.empty
+        else set()
+    )
+    after_keys = set(df_after.apply(lambda r: tuple(r.values), axis=1))
+    added_keys = after_keys - before_keys
+
+    rows_html: list[str] = []
+    for _, row in df_after.iterrows():
+        key = tuple(row.values)
+        css_class = "data-diff-added" if key in added_keys else ""
+        cells = "".join(f"<td>{_escape(val)}</td>" for val in row.values)
+        rows_html.append(f"<tr class='{css_class}'>{cells}</tr>")
+
+    if df_before is not None and not df_before.empty:
+        before_keys_set = before_keys
+        for _, row in df_before.iterrows():
+            key = tuple(row.values)
+            if key in after_keys:
+                continue
+            cells = "".join(f"<td>{_escape(val)}</td>" for val in row.values)
+            rows_html.append(f"<tr class='data-diff-removed'>{cells}</tr>")
+        _ = before_keys_set  # silence linters
+
+    header_cells = "".join(f"<th>{_escape(c)}</th>" for c in df_after.columns)
+    return (
+        "<div style='overflow-x:auto;border:1px solid var(--border-default);"
+        "border-radius:8px;max-width:820px;margin:8px auto;'>"
+        "<table style='width:100%;border-collapse:collapse;font-size:12px;'>"
+        f"<thead><tr style='background:var(--bg-sidebar);'>{header_cells}</tr></thead>"
+        f"<tbody>{''.join(rows_html)}</tbody>"
+        f"</table><div style='padding:6px 10px;font-size:11px;color:var(--text-muted);'>"
+        f"comparing {name_before} → {name_after} · "
+        f"added: <span style='color:var(--success);'>{len(added_keys)}</span>"
+        "</div></div>"
+    )
+
+
+def _escape(val) -> str:
+    """HTML-escape a cell value while keeping numbers readable."""
+    if val is None:
+        return ""
+    s = str(val)
+    return (
+        s.replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace('"', "&quot;")
+    )

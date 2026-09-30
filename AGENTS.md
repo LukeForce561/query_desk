@@ -54,7 +54,7 @@ Top-level `tests/` (9 files) covers the SQL guard, tool-call parser, state helpe
 | `tools/sql_guard.py` | `validate_read_only(sql)` — layered read-only check (masked single-statement + keyword scan + leading-token allowlist). Pure, fail-closed, unit-tested. |
 | `tools/tool_call_parser.py` | `_extract_tool_calls()` / `_clean_text()` — pure regex extraction of tool calls from LLM text (moved out of `app.py` for testability). |
 | `tools/schema_discovery.py` | `discover_schema(connection_string, dialect, engine=None)` — introspects table names, columns, types, row counts. **Reuses pre-built engine when given** to avoid DuckDB file locks. |
-| `viz/recommender.py` | `recommend_chart()` — heuristic: temporal→line, cat→bar/pie, 2 numeric→scatter, 1→histogram. |
+| `viz/recommender.py` | `recommend_chart()` — heuristic: temporal→line, cat→bar/pie, 2 numeric→scatter, string+numeric→bar, 1 numeric→histogram. |
 | `ui/styles.py` | Dark theme CSS (Slate/Indigo palette). |
 | `ui/sidebar.py` | Sidebar: LLM provider selection, conversation list, connection management, Quick Upload expander. |
 | `ui/chat.py` | Renders chat bubbles, code blocks, dataframes, tool call badges, PII warnings. |
@@ -122,7 +122,8 @@ Also accepted (see `tools/tool_call_parser.py` for the exact regexes):
 
 ## Safety
 - **Layered read-only SQL guard** (`tools/sql_guard.py`): single-statement check on comment/string-masked SQL + write-keyword scan + leading-token allowlist {SELECT, WITH, VALUES, SHOW, DESCRIBE, DESC, EXPLAIN} (EXPLAIN re-validated, `PRAGMA` blocked); enforced in both the `AgentRouter` and `SQLExecutor.execute_to_df`, fail-closed
-- **Auto row limit**: queries without LIMIT get `LIMIT 5000` appended (configurable)
+- **Auto row limit**: queries without LIMIT get `LIMIT 5000` appended (configurable); `OFFSET`-without-LIMIT gets `LIMIT 5000` inserted *before* the OFFSET clause (LIMIT must precede OFFSET in PG/DuckDB/SQLite). Comments **and** string literals are masked (same length) before the LIMIT/OFFSET check — a comment keyword can't suppress the cap or fake an OFFSET; the append never lands inside a trailing comment (it goes on a new line); a real `;` hidden behind a trailing comment is dropped; leading comments don't defeat the anchor; trailing `;` runs are normalized. Accepted masker residuals (pre-existing, dialect-specific): `$$...$$` dollar-quotes, MySQL `#` comments and backslash escapes are not masked
+- **PII detection**: word-boundary regex with curated plural tolerance (`emails`, `passwords`, `ips`, …); ambiguous plurals (`tokens` = NLP counts vs API tokens) deliberately unflagged
 - **Ollama status cache**: 30s TTL prevents synchronous Ollama pings on every chat
 - **Schema discovery parallelism**: 8 workers via ThreadPoolExecutor
 
@@ -132,8 +133,8 @@ Also accepted (see `tools/tool_call_parser.py` for the exact regexes):
 2. Categorical (≤6) + Numeric → `px.pie`
 3. Categorical (7+) + Numeric → `px.bar`
 4. 2+ Numeric → `px.scatter`
-5. 1 Numeric → `px.histogram`
-6. String + Numeric → `px.bar`
+5. String + Numeric → `px.bar` (high-cardinality string, i.e. ≥20 uniques)
+6. 1 Numeric → `px.histogram`
 
 ## Important Notes
 - `ConversationStore` uses DuckDB (`store.duckdb`) for persistence

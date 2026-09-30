@@ -79,11 +79,20 @@ def get_sample(name: str) -> pd.DataFrame | None:
 
 
 def safe_table_name(label: str) -> str:
+    """Display label → SQL-safe table name (task ⑦ fix 3).
+
+    Strips ANY character outside {alphanumeric, whitespace, `_`, parens}
+    before applying the original lowercase/paren-truncate/space→underscore
+    chain. The old implementation hardcoded the three shipped emoji
+    (📦👥📊); any other emoji (or `-`, etc.) survived and produced an
+    invalid table name. Output for the three shipped labels and every
+    previously-working input is unchanged.
+    """
+    sanitized = "".join(
+        ch for ch in label if ch.isalnum() or ch.isspace() or ch in "()_"
+    )
     return (
-        label.lower()
-        .replace("📦", "")
-        .replace("👥", "")
-        .replace("📊", "")
+        sanitized.lower()
         .strip()
         .split("(")[0]
         .strip()

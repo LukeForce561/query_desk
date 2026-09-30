@@ -60,16 +60,21 @@ def recommend_chart(df: pd.DataFrame, template: str = "plotly_dark") -> go.Figur
             font=dict(color="#f8fafc"),
         )
 
-    if len(numeric_cols) == 1:
-        return px.histogram(df, x=numeric_cols[0], template=template).update_layout(
+    # Task ⑦ fix 1: string+numeric → bar sits BEFORE the 1-numeric
+    # histogram fallback (it used to be after — dead code, since a
+    # high-cardinality string + 1 numeric always hit histogram first).
+    # The temporal / categorical / multi-numeric branches above still
+    # keep priority.
+    if string_cols and numeric_cols:
+        return px.bar(df, x=string_cols[0], y=numeric_cols[0], template=template).update_layout(
             margin=dict(l=20, r=20, t=30, b=20),
             paper_bgcolor="rgba(0,0,0,0)",
             plot_bgcolor="rgba(0,0,0,0)",
             font=dict(color="#f8fafc"),
         )
 
-    if string_cols and numeric_cols:
-        return px.bar(df, x=string_cols[0], y=numeric_cols[0], template=template).update_layout(
+    if len(numeric_cols) == 1:
+        return px.histogram(df, x=numeric_cols[0], template=template).update_layout(
             margin=dict(l=20, r=20, t=30, b=20),
             paper_bgcolor="rgba(0,0,0,0)",
             plot_bgcolor="rgba(0,0,0,0)",

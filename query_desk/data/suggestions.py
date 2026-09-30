@@ -8,22 +8,32 @@ import pandas as pd
 
 
 _PII_PATTERNS = [
-    r"\bemail\b", r"\be[-_]?mail\b",
-    r"\bphone\b", r"\bphonenumber\b", r"\bmobile\b", r"\bcell\b", r"\btelephone\b",
-    r"\bssn\b", r"\bsocial security\b", r"\bsocialsecurity\b",
-    r"\bpassword\b", r"\bpasswd\b", r"\bpwd\b",
-    r"\bcredit card\b", r"\bcreditcard\b", r"\bcard number\b", r"\bcardnumber\b",
+    # A-12/fix-2: patterns covering the old inline-set PII nouns (the 18
+    # words `suggest_followups` used before fix 5) allow an optional
+    # plural `s(es)` — word-boundary matching alone lost plural forms the
+    # old substring check caught (`emails`, `passwords`, `ips`, ... were
+    # wrongly newly-offered as "Show full record by ..." once the check
+    # was unified on has_pii). Curated per concept, NOT a blanket `s?`:
+    # plurals that are ambiguous (token→NLP token counts) or neutral
+    # (race→races, cell→cells, street→streets) stay singular — documented
+    # in tests/test_suggestions.py.
+    r"\bemails?\b", r"\be[-_]?mails?\b",
+    r"\bphones?\b", r"\bphonenumbers?\b", r"\bmobile\b", r"\bcell\b", r"\btelephone\b",
+    r"\bssns?\b", r"\bsocial security\b", r"\bsocialsecurity\b",
+    r"\bpasswords?\b", r"\bpasswd\b", r"\bpwd\b",
+    r"\bcredit cards?\b", r"\bcreditcards?\b", r"\bcard numbers?\b", r"\bcardnumbers?\b",
     r"\bcc number\b", r"\bccnumber\b",
-    r"\bcvv\b", r"\bcvc\b",
-    r"\baddress\b", r"\bstreet\b", r"\bzip\b", r"\bpostal\b", r"\bpostcode\b",
+    r"\bcvvs?\b", r"\bcvc\b",
+    r"\baddress(?:es)?\b", r"\bstreet\b", r"\bzips?\b", r"\bzip ?codes?\b",
+    r"\bpostal\b", r"\bpostcode\b",
     r"\bmailing address\b", r"\bhome address\b", r"\bbilling address\b",
-    r"\bip address\b", r"\bipaddress\b", r"\bip\b(?![a-z])",
-    r"\buser agent\b", r"\buseragent\b",
-    r"\bdob\b", r"\bdate of birth\b", r"\bdateofbirth\b", r"\bbirthday\b",
-    r"\btax id\b", r"\btaxid\b", r"\bein\b", r"\bnational id\b",
+    r"\bip address\b", r"\bipaddress\b", r"\bips?\b(?![a-z])",
+    r"\buser agents?\b", r"\buseragents?\b",
+    r"\bdobs?\b", r"\bdate of birth\b", r"\bdateofbirth\b", r"\bbirthdays?\b",
+    r"\btax ids?\b", r"\btaxids?\b", r"\bein\b", r"\bnational id\b",
     r"\bssn last\b",
-    r"\bpassport\b", r"\bdriver license\b", r"\bdriverlicense\b",
-    r"\bsecret\b", r"\bapi key\b", r"\bapikey\b", r"\btoken\b",
+    r"\bpassports?\b", r"\bdriver licenses?\b", r"\bdriverlicenses?\b",
+    r"\bsecrets?\b", r"\bapi keys?\b", r"\bapikeys?\b", r"\btoken\b",
     r"\bauth(?!or)\b",
     r"\b(first name|last name|full name|given name|family name|surname)\b",
     r"\busername\b", r"\buser name\b",
@@ -35,12 +45,32 @@ _PII_PATTERNS = [
 ] 
 
 
+def _column_name(entry: Any) -> str:
+    """Best-effort column name from a schema entry (task ⑦ fix 4).
+
+    - ``str`` entry → it IS the column name;
+    - ``dict`` entry → its ``"name"`` value when that's a string;
+    - anything else (None, numbers, objects) → ``""``, which matches no
+      pattern — makes ``has_pii`` total instead of crashing.
+    """
+    if isinstance(entry, str):
+        return entry
+    if isinstance(entry, dict):
+        name = entry.get("name", "")
+        return name if isinstance(name, str) else ""
+    return ""
+
+
 def has_pii(columns: list[dict]) -> list[str]:
-    """Return list of PII column names found using word-boundary regex patterns."""
+    """Return list of PII column names found using word-boundary regex patterns.
+
+    Entries may be dicts (``{"name": ...}``), plain strings (the name
+    itself), or unknown types (skipped) — never raises on entry shape.
+    """
     found = []
     compiled = [re.compile(p, re.IGNORECASE) for p in _PII_PATTERNS]
     for c in columns:
-        name = c.get("name", "")
+        name = _column_name(c)
         name_norm = re.sub(r"[-_.]+", " ", name)
         for pat in compiled:
             if pat.search(name_norm):
@@ -64,12 +94,6 @@ def suggest_followups(
     non_numeric = [c for c in cols if c not in numeric and c not in temporal]
     categorical = [c for c in non_numeric if df[c].nunique() < max(20, len(df) * 0.1)]
     id_like = [c for c in non_numeric if c not in categorical]
-    pii_set = {p.lower() for p in [
-        "email", "phone", "ssn", "password", "address", "ip",
-        "credit card", "card number", "cvv", "dob", "birthday",
-        "passport", "driver license", "secret", "api key", "token",
-        "user agent", "tax id",
-    ]}
 
     if temporal and numeric:
         suggestions.append(f"Show {numeric[0]} trends by {temporal[0]}")
@@ -87,7 +111,9 @@ def suggest_followups(
         suggestions.append(f"Group by `{categorical[0]}` and count rows")
     if id_like:
         c = id_like[0]
-        if c.lower() not in pii_set and not any(p in c.lower() for p in pii_set):
+        # Task ⑦ fix 5: single source of truth — the same _PII_PATTERNS
+        # has_pii() uses, instead of a drifted inline word set.
+        if not has_pii([{"name": c}]):
             suggestions.append(f"Show full record by `{c}`")
     if not suggestions:
         if numeric:

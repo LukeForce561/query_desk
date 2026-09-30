@@ -69,7 +69,7 @@ class LLMProviderConfig(BaseModel):
     base_url: str | None = None
     model: str = "llama3.2"
     temperature: float = 0.3
-    max_tokens: int = 2048
+    max_tokens: int = 4096  # task ⑦ fix 6: matches LLMModel/db.py registry default
 
 
 class LLMModel(BaseModel):

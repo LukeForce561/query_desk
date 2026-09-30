@@ -11,13 +11,13 @@ querydesk
 ## Features
 
 - **Natural Language Analytics** — Ask questions about your data, get SQL + results + charts
-- **Multi-Database** — Postgres, MySQL, SQLite, DuckDB, BigQuery, Snowflake, and more
+- **Multi-Database** — SQLite & DuckDB built in; Postgres/MySQL via `pip install querydesk[all]`; any SQLAlchemy dialect (BigQuery, Snowflake, MSSQL, …) works if you install its driver
 - **Local CSV/Parquet** — Load files instantly: `/load path/to/data.csv`
-- **Smart Charts** — Auto-recommended Plotly visualizations (line, bar, scatter, pie, heatmap)
+- **Smart Charts** — Auto-recommended Plotly visualizations (line, bar, scatter, pie, histogram); heatmap available from the manual chart-type picker
 - **LLM Flexibility** — Ollama (local) or bring your own API key (OpenAI, Anthropic, Groq, Gemini)
-- **100% Local-First** — All data, credentials, and history stay on your machine
+- **100% Local-First** — App, data, credentials, and history stay on your machine (prompts sent to a cloud LLM go to that provider)
 - **Chat Persistence** — Conversations survive restarts (DuckDB-backed)
-- **Scheduled Jobs** — APScheduler for recurring queries (optional)
+- **Scheduled Jobs** — APScheduler-backed jobs panel (view / run / pause / delete); creating jobs is not yet wired into the UI
 
 ## Quick Start
 

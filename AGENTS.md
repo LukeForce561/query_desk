@@ -10,17 +10,21 @@ query_desk/
 ├── db.py               # ConversationStore (DuckDB persistence)
 ├── models.py           # Pydantic models (Conversation, Message, Connection, etc.)
 ├── __main__.py         # CLI entry point (querydesk command)
+├── state.py            # Session-state helpers shared by app/sidebar (breaks import cycle)
 ├── data/
 │   ├── samples.py              # Sample datasets (sales_orders, customers, web_events)
 │   └── suggestions.py          # Follow-up suggestions, PII detection, error hints
 ├── llm/
 │   ├── base.py                  # Abstract LLMProvider interface
 │   ├── ollama_provider.py       # Ollama (local) provider
+│   ├── stream_adapters.py       # Adapt Ollama response chunks → plain text token stream
 │   └── openai_compatible.py     # OpenAI, Anthropic, Groq, etc.
 ├── tools/
 │   ├── connection_manager.py    # SQLAlchemy connection testing
 │   ├── sql_executor.py          # Multi-dialect SQL execution
+│   ├── sql_guard.py             # Layered read-only SQL validation (pure, no I/O)
 │   ├── schema_discovery.py      # Introspect DB schemas (accepts pre-built engine)
+│   ├── tool_call_parser.py      # Extract <function=…> tool calls from LLM text (pure)
 │   └── agent_router.py          # Tool dispatch (run_sql, generate_chart, etc.)
 ├── viz/
 │   └── recommender.py           # Heuristic chart recommendation (Plotly)
@@ -32,18 +36,23 @@ query_desk/
     └── chat.py                  # Message rendering (bubbles, code, tool calls, PII warnings)
 ```
 
+Top-level `tests/` (9 files) covers the SQL guard, tool-call parser, state helpers, samples, suggestions, recommender, models, schema discovery, row limits, and result fidelity.
+
 ## Key Files
 
 | File | Purpose |
 |------|---------|
 | `app.py` | Main Streamlit app. `handle_prompt()` routes user input. `_handle_llm_query()` streams LLM + processes tool calls. Empty-state CTA, follow-up chips, query history, sample loaders. |
 | `db.py` | `ConversationStore` — DuckDB-backed CRUD for conversations, messages, connections, charts, jobs. |
-| `data/samples.py` | 3 demo datasets (sales_orders 1436 rows, customers 150 rows, web_events 315 rows) generated deterministically. |
+| `state.py` | Session-state helpers shared by `app.py` and `ui/sidebar.py` (one-way import edge replaces the old lazy cycle); Ollama status cache (30s TTL). |
+| `data/samples.py` | 3 demo datasets: sales_orders (rolling 180-day window, ~1433–1442 rows, varies by date; uuid ids), customers (150), web_events (315 over 30 hours). |
 | `data/suggestions.py` | `suggest_followups()`, `has_pii()` (word-boundary regex), `explain_error()` (multi-dialect). |
 | `llm/ollama_provider.py` | Local Ollama via `ollama` Python client. Auto-detects installed models. |
 | `llm/openai_compatible.py` | OpenAI, Anthropic, Groq, or any OpenAI-compatible endpoint. |
-| `tools/agent_router.py` | `AgentRouter` with `get_tool_definitions()` and `execute_tool()`. Parses `<function=name>{json}</function>` from LLM output. |
-| `tools/sql_executor.py` | `SQLExecutor` — wraps SQLAlchemy engines. `register_engine()`, `execute()`, `execute_to_df()`. |
+| `tools/agent_router.py` | `AgentRouter` with `get_tool_definitions()` and `execute_tool()`. Runs `validate_read_only()` before `run_sql`; tool-call *parsing* lives in `tools/tool_call_parser.py`. |
+| `tools/sql_executor.py` | `SQLExecutor` — wraps SQLAlchemy engines. `register_engine()`, `execute()`, `execute_to_df()`. Re-validates with `sql_guard` and applies the row limit. |
+| `tools/sql_guard.py` | `validate_read_only(sql)` — layered read-only check (masked single-statement + keyword scan + leading-token allowlist). Pure, fail-closed, unit-tested. |
+| `tools/tool_call_parser.py` | `_extract_tool_calls()` / `_clean_text()` — pure regex extraction of tool calls from LLM text (moved out of `app.py` for testability). |
 | `tools/schema_discovery.py` | `discover_schema(connection_string, dialect, engine=None)` — introspects table names, columns, types, row counts. **Reuses pre-built engine when given** to avoid DuckDB file locks. |
 | `viz/recommender.py` | `recommend_chart()` — heuristic: temporal→line, cat→bar/pie, 2 numeric→scatter, 1→histogram. |
 | `ui/styles.py` | Dark theme CSS (Slate/Indigo palette). |
@@ -54,13 +63,15 @@ query_desk/
 1. User types prompt → `handle_prompt()` → `add_user_message()`
 2. If `/command`: `_handle_command()` → direct execution
 3. If natural language: `_handle_llm_query()` → build `messages` list → `LLMProvider.stream_chat()` → stream to placeholder
-4. After streaming: `process_tool_calls()` parses `<function=name>{params}</function>` from response text
+4. After streaming: `process_tool_calls()` → `_extract_tool_calls()` (in `tools/tool_call_parser.py`) parses tool calls from response text
 5. `_exec_tool()` → `agent.execute_tool()` → results added as `MessageRole.tool` messages
 6. `st.rerun()` → conversation displays all messages
 
 ## Tool Call Format
-LLMs call tools using: `<function=tool_name>{"param": "value"}</function>`
-Also supports `{tool: "name", params: {}}` JSON blocks.
+Primary form: `<function=tool_name>{"param": "value"}</function>` (`<tool=…>` and `<tool_call=…>` tags are accepted aliases; the tag body is the params object).
+Also accepted (see `tools/tool_call_parser.py` for the exact regexes):
+- **Fenced code block** — ```` ```json {"tool": "run_sql", "params": {"sql": "SELECT 1"}} ``` ```` — top-level `"tool"` **or** `"name"` key; nested objects (e.g. `"params"`) are fine.
+- **Inline (unfenced) JSON** — flat object only, literal `"tool"` key required, no nested braces: `{"tool": "run_sql", "sql": "SELECT 1"}`. `"name"` is *not* matched inline, and params are only read from a top-level `"params"` key (impossible inline), so an inline call yields just the tool name with `params: {}`.
 
 ## Commands
 | Command | Handler | Description |
@@ -91,9 +102,9 @@ Also supports `{tool: "name", params: {}}` JSON blocks.
 
 ## UX Features
 - **Empty state CTA**: 3 buttons — Load All Samples, Load Single (popover), Upload File
-- **Sample data**: 3 deterministic datasets (sales_orders 1436 rows, customers 150 rows, web_events 315 rows) loadable in one click
+- **Sample data**: 3 datasets loadable in one click — sales_orders (rolling 180-day window, row count varies by day; uuid ids), customers (150), web_events (315 rows / 30 hours)
 - **Collision-safe loading**: if a sample table already exists, asks before overwriting
-- **Follow-up chips**: After every query result, 3–4 contextual suggestions
+- **Follow-up chips**: After every query result, up to 4 contextual suggestions
 - **Query history**: Per-conversation scrollback with one-click re-run
 - **Conversation search**: text filter in conversation list
 - **Smart SQL errors**: Multi-dialect error hints
@@ -110,7 +121,7 @@ Also supports `{tool: "name", params: {}}` JSON blocks.
 - **Commands quick-ref sidebar**: shows available `/` commands
 
 ## Safety
-- **DDL/DML blocklist**: `run_sql` tool rejects anything not in {SELECT, WITH, VALUES, SHOW, DESCRIBE, EXPLAIN, PRAGMA}
+- **Layered read-only SQL guard** (`tools/sql_guard.py`): single-statement check on comment/string-masked SQL + write-keyword scan + leading-token allowlist {SELECT, WITH, VALUES, SHOW, DESCRIBE, DESC, EXPLAIN} (EXPLAIN re-validated, `PRAGMA` blocked); enforced in both the `AgentRouter` and `SQLExecutor.execute_to_df`, fail-closed
 - **Auto row limit**: queries without LIMIT get `LIMIT 5000` appended (configurable)
 - **Ollama status cache**: 30s TTL prevents synchronous Ollama pings on every chat
 - **Schema discovery parallelism**: 8 workers via ThreadPoolExecutor
@@ -127,6 +138,6 @@ Also supports `{tool: "name", params: {}}` JSON blocks.
 ## Important Notes
 - `ConversationStore` uses DuckDB (`store.duckdb`) for persistence
 - Streamlit runs on `127.0.0.1:8501` only (local-first)
-- All API keys stored in `~/.querydesk/secrets.yaml` (0600 perms)
+- API keys are stored plaintext in the DuckDB `llm_models.api_key` column; `~/.querydesk/secrets.yaml` (0600) is created by the CLI as an empty template but is never read
 - No telemetry, no external tracking
 - License audit: all deps are MIT/Apache-2/BSD; no AGPL/GPL/SSPL

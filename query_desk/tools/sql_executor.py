@@ -6,6 +6,8 @@ from typing import Any
 import pandas as pd
 from sqlalchemy import create_engine, text
 
+from query_desk.tools.sql_guard import validate_read_only
+
 
 DEFAULT_ROW_LIMIT = 5000
 
@@ -52,20 +54,20 @@ class SQLExecutor:
             return [], [], 0
 
     def execute_to_df(self, connection_name: str, sql: str, auto_limit: bool = True) -> pd.DataFrame:
+        """Run ONE read query and return a DataFrame.
+
+        Defense in depth (task ③): the read-only guard runs here too, before
+        anything touches the engine, so no caller (unguarded or future) can
+        push a non-read statement through this method. The old fallback that
+        executed SQL and ``commit()``-ed it when ``pd.read_sql`` failed is
+        gone — pandas read failures now always propagate to the caller.
+        """
+        ok, reason = validate_read_only(sql)
+        if not ok:
+            raise ValueError(reason)
         engine = self._engines.get(connection_name)
         if engine is None:
             raise ValueError(f"Connection '{connection_name}' not found")
-        try:
-            if auto_limit:
-                sql, _ = enforce_row_limit(sql, self.default_row_limit)
-            return pd.read_sql(sql, engine)
-        except Exception as read_err:
-            if re.search(r'\b(SELECT|WITH|SHOW|DESCRIBE|EXPLAIN|PRAGMA|VALUES)\b', sql.strip(), re.IGNORECASE):
-                raise
-            try:
-                with engine.connect() as conn:
-                    conn.execute(text(sql))
-                    conn.commit()
-                return pd.DataFrame()
-            except Exception:
-                raise read_err
+        if auto_limit:
+            sql, _ = enforce_row_limit(sql, self.default_row_limit)
+        return pd.read_sql(sql, engine)

@@ -10,6 +10,7 @@ import streamlit as st
 
 from query_desk.db import ConversationStore
 from query_desk.models import Connection, LLMModel, LLMProviderConfig
+from query_desk.state import _ollama_models_cached, _refresh_local_schema, _set_last
 from query_desk.tools.connection_manager import ConnectionManager
 from query_desk.tools.schema_discovery import discover_schema
 
@@ -114,7 +115,6 @@ def _render_ollama_section(store: ConversationStore, active: LLMModel | None, ed
             return
 
         try:
-            from query_desk.app import _ollama_models_cached
             cached = _ollama_models_cached()
             if cached is None:
                 ollama_running = False
@@ -327,9 +327,8 @@ def _render_model_row(store: ConversationStore, m: LLMModel, active: LLMModel | 
 
 
 def _get_ollama_models() -> list[str]:
-    """Cached list of installed Ollama model names (shared with app.py cache)."""
+    """Cached list of installed Ollama model names (shared with app.py via query_desk.state)."""
     try:
-        from query_desk.app import _ollama_models_cached
         models = _ollama_models_cached()
         return models if models is not None else []
     except Exception:
@@ -604,7 +603,6 @@ def _render_local_tables(store: ConversationStore):
                                 conn.commit()
                             except Exception:
                                 pass
-                    from query_desk.app import _refresh_local_schema
                     _refresh_local_schema()
                     st.toast(f"Dropped {len(tables)} tables", icon="🗑️")
                     st.rerun()
@@ -635,7 +633,6 @@ def _handle_quick_upload(store: ConversationStore, quick_file):
 
         df.to_sql(tname, engine, if_exists="replace", index=False)
         cid = st.session_state.current_conversation_id
-        from query_desk.app import _set_last, _refresh_local_schema
         _set_last(df, f"SELECT * FROM {tname}", cid)
         _refresh_local_schema()
 

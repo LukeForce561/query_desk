@@ -10,24 +10,23 @@ import pandas as pd
 import plotly.io as pio
 import streamlit as st
 
-from query_desk.db import ConversationStore, DEFAULT_DB_DIR
+from query_desk.db import ConversationStore
 from query_desk.llm.ollama_provider import OllamaProvider
 from query_desk.llm.openai_compatible import OpenAICompatibleProvider, AnthropicProvider
 from query_desk.models import Connection, LLMModel, LLMProviderConfig, MessageRole, ToolCall, Message
 from query_desk.scheduler.job_manager import JobManager
-from query_desk.tools.agent_router import AgentRouter
+from query_desk.state import LOCAL_CACHE_DB, _get_last, _ollama_models_cached, _refresh_local_schema, _set_last
+from query_desk.tools.agent_router import AgentRouter, resolve_result_frame
 from query_desk.tools.connection_manager import ConnectionManager
 from query_desk.tools.schema_discovery import discover_schema
 from query_desk.tools.sql_executor import SQLExecutor
+from query_desk.tools.tool_call_parser import _clean_text, _extract_tool_calls
 from query_desk.data.samples import DATASETS as SAMPLE_DATASETS, get_sample, safe_table_name
 from query_desk.data.suggestions import suggest_followups, explain_error, has_pii
 from query_desk.ui.chat import add_assistant_message, add_tool_message, display_conversation
 from query_desk.ui.sidebar import render_sidebar
 from query_desk.ui.styles import DARK_CSS
 from query_desk.viz.recommender import recommend_chart, render_chart, infer_types
-
-
-LOCAL_CACHE_DB = str(DEFAULT_DB_DIR / "local_cache.duckdb")
 
 
 def _ensure_paths():
@@ -45,30 +44,6 @@ def _record_query(sql: str, conv_id: str):
     conv_hist.insert(0, sql)
     history[conv_id] = conv_hist[:25]
     st.session_state.query_history = history
-
-
-def _set_last(df, sql: str, conv_id: str):
-    st.session_state.last_df_by_conv[conv_id] = df
-    st.session_state.last_sql_by_conv[conv_id] = sql
-
-
-def _get_last(conv_id: str):
-    df = st.session_state.last_df_by_conv.get(conv_id)
-    sql = st.session_state.last_sql_by_conv.get(conv_id)
-    return df, sql
-
-
-def _refresh_local_schema():
-    """Re-discover the _local DuckDB schema and update the store."""
-    engine = st.session_state.sql_executor._engines.get("_local")
-    if engine is None:
-        return
-    schema_data = discover_schema(f"duckdb:///{LOCAL_CACHE_DB}", "duckdb", engine=engine)
-    conns = st.session_state.store.list_connections()
-    duck_conn = next((c for c in conns if c.name == "_local"), None)
-    if duck_conn:
-        duck_conn.schema_snapshot = schema_data
-        st.session_state.store.add_connection(duck_conn)
 
 
 def _existing_local_table_names() -> set[str]:
@@ -209,30 +184,6 @@ def init_session_state():
         st.session_state.query_history = {}  # conv_id -> [sql, ...]
 
 
-_OLLAMA_CACHE_TTL_S = 30
-
-
-def _ollama_models_cached() -> list[str] | None:
-    """Return installed Ollama model names, cached for TTL seconds.
-
-    Returns None if Ollama is not reachable. Cache prevents hitting Ollama
-    on every chat message.
-    """
-    import time
-    now = time.time()
-    cached = st.session_state.get("ollama_cache")
-    if cached and (now - cached["ts"]) < _OLLAMA_CACHE_TTL_S:
-        return cached["models"]
-    try:
-        import ollama
-        resp = ollama.Client().list()
-        models = [m.model for m in getattr(resp, "models", [])]
-    except Exception:
-        models = None
-    st.session_state["ollama_cache"] = {"ts": now, "models": models}
-    return models
-
-
 def _is_llm_configured(config: LLMProviderConfig | LLMModel | None) -> bool:
     if config is None:
         return False
@@ -360,64 +311,6 @@ def get_llm_provider(config: LLMProviderConfig | LLMModel):
     )
 
 
-_TOOL_TAG_RE = re.compile(
-    r'<(?:function|tool|tool_call)(?:=(\w+))?>\s*(\{.*?\})\s*</(?:function|tool|tool_call)>',
-    re.DOTALL,
-)
-_INLINE_TOOL_RE = re.compile(r'\{[^{}]*"tool"[^{}]*\}', re.DOTALL)
-_CODEBLOCK_TOOL_RE = re.compile(r'```(?:json)?\s*(\{.*?\})\s*```', re.DOTALL)
-
-
-def _extract_tool_calls(text: str) -> list[dict]:
-    seen = set()
-    calls = []
-
-    for match in _TOOL_TAG_RE.finditer(text):
-        tool_name = match.group(1)
-        try:
-            params = json.loads(match.group(2))
-        except (json.JSONDecodeError, IndexError):
-            try:
-                params = json.loads(match.group(2).rstrip(" \t\n\r") + "}")
-            except (json.JSONDecodeError, IndexError):
-                params = {}
-        if not tool_name and isinstance(params, dict):
-            tool_name = params.get("tool") or params.get("name", "")
-        if tool_name:
-            key = (tool_name, json.dumps(params, sort_keys=True))
-            if key not in seen:
-                seen.add(key)
-                calls.append({"tool": tool_name, "params": params})
-
-    for match in _CODEBLOCK_TOOL_RE.finditer(text):
-        try:
-            obj = json.loads(match.group(1))
-        except json.JSONDecodeError:
-            continue
-        if isinstance(obj, dict):
-            tn = obj.get("tool") or obj.get("name", "")
-            if tn:
-                key = (tn, json.dumps(obj.get("params", {}), sort_keys=True))
-                if key not in seen:
-                    seen.add(key)
-                    calls.append({"tool": tn, "params": obj.get("params", {})})
-
-    for match in _INLINE_TOOL_RE.finditer(text):
-        try:
-            obj = json.loads(match.group(0))
-        except json.JSONDecodeError:
-            continue
-        if isinstance(obj, dict):
-            tn = obj.get("tool") or obj.get("name", "")
-            if tn:
-                key = (tn, json.dumps(obj.get("params", {}), sort_keys=True))
-                if key not in seen:
-                    seen.add(key)
-                    calls.append({"tool": tn, "params": obj.get("params", {})})
-
-    return calls
-
-
 def process_tool_calls(text: str, agent: AgentRouter, conv_id: str, store: ConversationStore) -> list[dict]:
     results = []
     for call in _extract_tool_calls(text):
@@ -432,7 +325,13 @@ def _exec_tool(tool_name: str, params: dict, agent: AgentRouter, conv_id: str, s
     add_assistant_message(conv_id, content=None, tool_calls=[tc], store=store)
     add_tool_message(conv_id, json.dumps(result), store=store)
     if tool_name == "run_sql" and result.get("success"):
-        df = pd.DataFrame(result.get("rows", []), columns=result.get("columns", []))
+        # `result["rows"]` is only the 50-row LLM preview (and gets
+        # json.dumps'd into history). Take the full frame from the router —
+        # execute_tool() set _last_df just above, synchronously in this same
+        # script run (agent_router is per-session and Streamlit serializes a
+        # session's script runs), so no other conversation can have mutated
+        # it before we snapshot it into the per-conversation store below.
+        df = resolve_result_frame(result, agent.get_results())
         _set_last(df, params.get("sql", ""), conv_id)
         if params.get("sql"):
             _record_query(params["sql"], conv_id)
@@ -515,7 +414,9 @@ def _execute_sql_editor(conn_name: str, sql: str, conv_id: str):
     agent.clear_results()
     result = agent.execute_tool("run_sql", {"connection": conn_name, "sql": sql})
     if result.get("success"):
-        df = pd.DataFrame(result["rows"], columns=result["columns"])
+        # Full frame from the router (set by execute_tool above, right after
+        # clear_results()); `result["rows"]` is only the 50-row LLM preview.
+        df = resolve_result_frame(result, agent.get_results())
         _set_last(df, sql, conv_id)
         _record_query(sql, conv_id)
         suggestions = suggest_followups(df)
@@ -583,10 +484,6 @@ def _available_chart_types(df: pd.DataFrame) -> list[str]:
     if nc:
         types.append("histogram")
     return types
-
-
-def _clean_text(text: str) -> str:
-    return re.sub(r'<function=\w+>.*?(</function>|$)', '', text, flags=re.DOTALL).strip()
 
 
 def handle_prompt(prompt: str, conv_id: str, store: ConversationStore, llm_config: LLMProviderConfig | LLMModel | None):
@@ -666,7 +563,9 @@ def _handle_command(prompt: str, conv_id: str, store: ConversationStore):
         agent.clear_results()
         result = agent.execute_tool("run_sql", {"connection": conn_name, "sql": sql})
         if result.get("success"):
-            df = pd.DataFrame(result["rows"], columns=result["columns"])
+            # Full frame from the router (set by execute_tool above, right
+            # after clear_results()); `result["rows"]` is the 50-row preview.
+            df = resolve_result_frame(result, agent.get_results())
             _set_last(df, sql, conv_id)
             _record_query(sql, conv_id)
             suggestions = suggest_followups(df)

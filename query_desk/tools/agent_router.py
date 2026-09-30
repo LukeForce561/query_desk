@@ -7,7 +7,23 @@ from typing import Any
 import pandas as pd
 
 from query_desk.tools.sql_executor import SQLExecutor
+from query_desk.tools.sql_guard import validate_read_only
 from query_desk.viz.recommender import recommend_chart
+
+
+def resolve_result_frame(result: dict[str, Any], full_df: pd.DataFrame | None = None) -> pd.DataFrame:
+    """Rebuild the *current results* frame for UI consumers from a run_sql result.
+
+    ``result["rows"]`` is only the 50-row preview serialized into chat history
+    for the LLM — rebuilding the visible/exportable/chartable frame from it
+    silently truncates the data. Callers must pass the router's full frame
+    (``AgentRouter.get_results()``), read synchronously right after
+    ``execute_tool()`` in the same script run, as ``full_df``. Falls back to
+    the preview only when no full frame is available (defensive).
+    """
+    if full_df is not None:
+        return full_df
+    return pd.DataFrame(result.get("rows", []), columns=result.get("columns", []))
 
 
 class AgentRouter:
@@ -90,13 +106,9 @@ class AgentRouter:
         if tool_name == "run_sql":
             connection = params.get("connection", "")
             sql = params.get("sql", "")
-            stripped = sql.strip().rstrip(";").lstrip()
-            first_token = stripped.split(None, 1)[0].upper() if stripped else ""
-            if first_token not in {"SELECT", "WITH", "VALUES", "SHOW", "DESCRIBE", "DESC", "EXPLAIN", "PRAGMA"}:
-                return {
-                    "success": False,
-                    "error": f"Blocked: only read-only queries are allowed (got {first_token or 'empty'}).",
-                }
+            ok, reason = validate_read_only(sql)
+            if not ok:
+                return {"success": False, "error": reason}
             try:
                 df = self.sql_executor.execute_to_df(connection, sql)
                 self._last_df = df
@@ -198,7 +210,3 @@ class AgentRouter:
     def clear_results(self):
         self._last_df = None
         self._last_sql = None
-
-    @staticmethod
-    def extract_tool_calls_from_text(text: str) -> list[dict[str, Any]]:
-        return []  # Deprecated — use app.py _extract_tool_calls

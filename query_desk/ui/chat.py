@@ -13,6 +13,18 @@ from query_desk.db import ConversationStore
 from query_desk.models import Message, MessageRole, ToolCall
 
 
+def result_caption(shown: int, row_count: int, col_count: int) -> str:
+    """Caption for a history-replayed result table.
+
+    History stores only the preview rows, so when fewer rows are displayed
+    than ``row_count``, the caption must say so instead of claiming the full
+    count. Pure function — extracted for testability.
+    """
+    if row_count > shown:
+        return f"{shown:,} of {row_count:,} rows shown — preview × {col_count} columns"
+    return f"{row_count:,} rows × {col_count} columns"
+
+
 def render_message(msg: Message, store: ConversationStore):
     if msg.role == MessageRole.user:
         with st.chat_message("user"):
@@ -55,7 +67,7 @@ def render_message(msg: Message, store: ConversationStore):
                         st.dataframe(df, use_container_width=True)
                         row_count = result.get('row_count', 0)
                         col_count = len(result.get('columns', []))
-                        st.caption(f"{row_count:,} rows × {col_count} columns")
+                        st.caption(result_caption(len(df), row_count, col_count))
                         try:
                             from query_desk.data.suggestions import has_pii
                             pii = has_pii([{"name": c} for c in df.columns])

@@ -95,12 +95,19 @@ def test_llmmodel_defaults():
     assert isinstance(m.created_at, datetime)
 
 
-def test_llmproviderconfig_defaults_differ_in_max_tokens():
-    """Pinned contrast: the older LLMProviderConfig defaults to 2048 max
-    tokens while LLMModel defaults to 4096. Inconsistency noted for a
-    future phase; no existing test contradicts it, left unchanged."""
+def test_llmproviderconfig_max_tokens_matches_llmmodel():
+    """Task ⑦ fix 6 (previously `test_llmproviderconfig_defaults_differ_
+    in_max_tokens`, which pinned the 2048-vs-4096 mismatch): both classes
+    default to 4096 — the value the multi-model registry uses everywhere:
+    db.py `llm_models.max_tokens INTEGER DEFAULT 4096`, the row fallback
+    `row[7] or 4096`, and the sidebar's new-model default of 4096.
+    LLMProviderConfig is legacy type-hint compat (never instantiated in
+    production), so it was aligned UP to 4096. Defaults only affect NEW
+    objects — stored rows keep their own values (db.py reads the column)."""
     c = LLMProviderConfig()
-    assert c.max_tokens == 2048
+    m = LLMModel(name="x")
+    assert c.max_tokens == 4096
+    assert c.max_tokens == m.max_tokens   # one consistent default
     assert c.temperature == 0.3
     assert c.provider_type == "ollama"
     assert c.model == "llama3.2"   # LLMProviderConfig DOES pick a default model

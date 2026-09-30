@@ -139,12 +139,22 @@ def test_safe_table_name(label, expected):
     assert safe_table_name(label) == expected
 
 
-def test_quirk_unlisted_emoji_survives():
-    """Only 📦 👥 📊 are hardcoded in the replace chain (samples.py:84-86);
-    any other emoji — here 🚀 — survives into the 'table name', producing
-    `🚀_rockets`. Latent bug (a future dataset label with a new emoji
-    would ship an invalid table name); pinned, not fixed."""
-    assert safe_table_name("🚀 Rockets (10)") == "🚀_rockets"
+def test_unlisted_emoji_stripped_from_table_name():
+    """Task ⑦ fix 3 (previously `test_quirk_unlisted_emoji_survives`, which
+    encoded bug #3): safe_table_name now strips ANY character outside
+    {alnum, whitespace, `_`, parens} — not just the 3 hardcoded emoji
+    📦👥📊 — so a future dataset label with a new emoji can never ship an
+    invalid table name. Old pin: `🚀_rockets`; fixed output: `rockets`.
+    The three shipped labels keep their exact table names (regression:
+    `test_safe_table_name`, `test_sample_table_names_membership`)."""
+    assert safe_table_name("🚀 Rockets (10)") == "rockets"
+    # multi-codepoint emoji (ZWJ + variation selector) fully dropped
+    assert safe_table_name("🧑‍🚀 Dev Team") == "dev_team"
+    # listed emoji behave exactly as before the fix
+    assert safe_table_name(ORDERS_LABEL) == "sales_orders"
+    assert safe_table_name("📦 Sales") == "sales"
+    # same rule covers other previously-surviving unsafe chars
+    assert safe_table_name("my-table") == "mytable"
 
 
 # ---------------------------------------------------------------------------

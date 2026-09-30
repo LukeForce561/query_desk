@@ -7,10 +7,14 @@ layout internals. Hermetic: pandas frames only, no DB, no Streamlit.
 Pinned quirks (see individual tests):
 - `is_categorical_dtype` raises a Pandas4Warning (deprecated in pandas
   3.x) on every non-datetime/numeric column — warning, not an error.
-- The `string + numeric → bar` branch in recommend_chart is DEAD CODE:
-  a 1-numeric frame hits the histogram branch first; ≥2 numerics hit
-  scatter first. Observed: string+1-numeric yields a histogram.
 - px.pie does NOT aggregate: one slice per input row.
+
+Task ⑦ fix 1 (was a pinned quirk): the `string + numeric → bar` branch
+used to be DEAD CODE (a 1-numeric frame hit the histogram branch first),
+so high-cardinality string + 1 numeric yielded a histogram despite
+AGENTS.md documenting bar. The branch was moved BEFORE the 1-numeric
+histogram fallback — see `test_string_plus_numeric_is_bar` and the
+priority tests around it.
 """
 from __future__ import annotations
 
@@ -142,13 +146,39 @@ def test_recommend_no_numeric_returns_none():
     assert recommend_chart(pd.DataFrame({"c": ["a", "b", "c"]})) is None
 
 
-def test_quirk_string_plus_numeric_is_histogram_not_bar():
-    """AGENTS.md claims 'String + Numeric → bar', but the string branch
-    (recommender.py:71) is unreachable: 1 numeric column always hits the
-    histogram branch at line 63 first (≥2 numerics hit scatter even
-    earlier). Observed behavior pinned; dead branch reported, not fixed."""
+def test_string_plus_numeric_is_bar():
+    """Task ⑦ fix 1 (previously `test_quirk_string_plus_numeric_is_
+    histogram_not_bar`, which encoded bug #1): a high-cardinality string
+    column (≥20 uniques → type 'string') plus ONE numeric now reaches the
+    string+numeric → bar branch, moved before the 1-numeric histogram
+    fallback. Old pin asserted 'histogram' (dead branch); now asserts the
+    AGENTS.md-documented 'bar'."""
     df = pd.DataFrame({"s": [f"s{i}" for i in range(25)], "n": range(25)})
-    assert trace_type(recommend_chart(df)) == "histogram"
+    assert trace_type(recommend_chart(df)) == "bar"
+
+
+def test_string_branch_does_not_shadow_prior_branches():
+    """Regression for the reorder: the string+numeric branch sits BELOW
+    the temporal / categorical / multi-numeric branches, so those keep
+    priority when a high-cardinality string column is also present."""
+    # temporal + numeric + string → line (branch 1 wins)
+    df = pd.DataFrame(
+        {"dt": pd.date_range("2024-01-01", periods=25), "n": range(25),
+         "s": [f"s{i}" for i in range(25)]}
+    )
+    assert trace_type(recommend_chart(df)) == "scatter"  # px.line → scatter trace
+    # categorical + numeric + string → pie/bar (branch 2 wins)
+    df = pd.DataFrame(
+        {"c": ["a", "b", "c"] * 8 + ["a", "b"], "n": range(26),
+         "s": [f"s{i}" for i in range(26)]}
+    )
+    assert trace_type(recommend_chart(df)) == "pie"
+    # 2 numerics + string → scatter (branch 3 wins over bar)
+    df = pd.DataFrame(
+        {"a": range(25), "b": [x * x for x in range(25)],
+         "s": [f"s{i}" for i in range(25)]}
+    )
+    assert trace_type(recommend_chart(df)) == "scatter"
 
 
 def test_quirk_pie_slices_are_per_row_not_aggregated():

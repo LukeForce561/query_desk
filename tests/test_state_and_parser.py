@@ -5,7 +5,10 @@ Covers:
 - parser: the 3 wire formats (`<function=x>{json}</function>`, ```json
   fenced, inline `{"tool": ...}`), dedup, malformed-JSON fallbacks,
   `_clean_text` tag stripping — semantics are PINNED here: changing the
-  regexes breaks these tests (ablation-verified).
+  regexes breaks these tests (ablation-verified). Merged-parser note:
+  canvas-first's balanced-brace extraction wins over main's flat inline
+  regex (nested inline params match) and its malformed-tag skip wins
+  over main's empty-params dispatch; both are pinned below.
 - state: per-conversation `_set_last`/`_get_last` isolation, the Ollama
   30s TTL cache (hit/miss/failure-caching), `_refresh_local_schema`
   smoke, and static guards that the app ⇄ sidebar cycle stays broken.
@@ -96,11 +99,13 @@ def test_extract_tag_malformed_json_appends_brace_fallback():
     assert calls == [{"tool": "run_sql", "params": {"a": {"b": 1}}}]
 
 
-def test_extract_tag_unrecoverable_json_yields_empty_params():
-    """Even when the payload is garbage, a named tag still dispatches
-    with `params={}` (name comes from the tag)."""
-    calls = _extract_tool_calls('<function=run_sql>{not json}</function>')
-    assert calls == [{"tool": "run_sql", "params": {}}]
+def test_extract_tag_unrecoverable_json_is_skipped():
+    """Merged canvas semantics: a tagged payload that does not parse
+    (even after the `+ "}"` rescue) is skipped entirely — never
+    dispatched with empty params. (Main's parser dispatched
+    `params={}`; canvas-first skipped, and test_app_helpers pins the
+    skip, so the merged parser keeps the safer behavior.)"""
+    assert _extract_tool_calls('<function=run_sql>{not json}</function>') == []
 
 
 def test_extract_codeblock_format():
@@ -118,10 +123,13 @@ def test_extract_inline_format():
     assert calls == [{"tool": "list_tables", "params": {}}]
 
 
-def test_extract_inline_nested_params_not_matched():
-    """Pin the flat-only limitation: an inline object with a NESTED params
-    dict is invisible to _INLINE_TOOL_RE (it needs ``` or <function> tags)."""
-    assert _extract_tool_calls('Run: {"tool": "x", "params": {"a": 1}} done') == []
+def test_extract_inline_nested_params_matched():
+    """Merged canvas semantics: inline extraction is balanced-brace
+    based, so a NESTED params dict IS matched. (Main's flat
+    _INLINE_TOOL_RE could not see it; canvas-first could, and
+    test_app_helpers pins the nested match.)"""
+    calls = _extract_tool_calls('Run: {"tool": "x", "params": {"a": 1}} done')
+    assert calls == [{"tool": "x", "params": {"a": 1}}]
 
 
 def test_extract_malformed_codeblock_skipped():

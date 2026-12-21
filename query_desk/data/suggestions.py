@@ -1,11 +1,11 @@
 """Smart suggestion generator for follow-up questions."""
+
 from __future__ import annotations
 
 import re
 from typing import Any
 
 import pandas as pd
-
 
 _PII_PATTERNS = [
     # A-12/fix-2: patterns covering the old inline-set PII nouns (the 18
@@ -17,32 +17,67 @@ _PII_PATTERNS = [
     # plurals that are ambiguous (token→NLP token counts) or neutral
     # (race→races, cell→cells, street→streets) stay singular — documented
     # in tests/test_suggestions.py.
-    r"\bemails?\b", r"\be[-_]?mails?\b",
-    r"\bphones?\b", r"\bphonenumbers?\b", r"\bmobile\b", r"\bcell\b", r"\btelephone\b",
-    r"\bssns?\b", r"\bsocial security\b", r"\bsocialsecurity\b",
-    r"\bpasswords?\b", r"\bpasswd\b", r"\bpwd\b",
-    r"\bcredit cards?\b", r"\bcreditcards?\b", r"\bcard numbers?\b", r"\bcardnumbers?\b",
-    r"\bcc number\b", r"\bccnumber\b",
-    r"\bcvvs?\b", r"\bcvc\b",
-    r"\baddress(?:es)?\b", r"\bstreet\b", r"\bzips?\b", r"\bzip ?codes?\b",
-    r"\bpostal\b", r"\bpostcode\b",
-    r"\bmailing address\b", r"\bhome address\b", r"\bbilling address\b",
-    r"\bip address\b", r"\bipaddress\b", r"\bips?\b(?![a-z])",
-    r"\buser agents?\b", r"\buseragents?\b",
-    r"\bdobs?\b", r"\bdate of birth\b", r"\bdateofbirth\b", r"\bbirthdays?\b",
-    r"\btax ids?\b", r"\btaxids?\b", r"\bein\b", r"\bnational id\b",
+    r"\bemails?\b",
+    r"\be[-_]?mails?\b",
+    r"\bphones?\b",
+    r"\bphonenumbers?\b",
+    r"\bmobile\b",
+    r"\bcell\b",
+    r"\btelephone\b",
+    r"\bssns?\b",
+    r"\bsocial security\b",
+    r"\bsocialsecurity\b",
+    r"\bpasswords?\b",
+    r"\bpasswd\b",
+    r"\bpwd\b",
+    r"\bcredit cards?\b",
+    r"\bcreditcards?\b",
+    r"\bcard numbers?\b",
+    r"\bcardnumbers?\b",
+    r"\bcc number\b",
+    r"\bccnumber\b",
+    r"\bcvvs?\b",
+    r"\bcvc\b",
+    r"\baddress(?:es)?\b",
+    r"\bstreet\b",
+    r"\bzips?\b",
+    r"\bzip ?codes?\b",
+    r"\bpostal\b",
+    r"\bpostcode\b",
+    r"\bmailing address\b",
+    r"\bhome address\b",
+    r"\bbilling address\b",
+    r"\bip address\b",
+    r"\bipaddress\b",
+    r"\bips?\b(?![a-z])",
+    r"\buser agents?\b",
+    r"\buseragents?\b",
+    r"\bdobs?\b",
+    r"\bdate of birth\b",
+    r"\bdateofbirth\b",
+    r"\bbirthdays?\b",
+    r"\btax ids?\b",
+    r"\btaxids?\b",
+    r"\bein\b",
+    r"\bnational id\b",
     r"\bssn last\b",
-    r"\bpassports?\b", r"\bdriver licenses?\b", r"\bdriverlicenses?\b",
-    r"\bsecrets?\b", r"\bapi keys?\b", r"\bapikeys?\b", r"\btoken\b",
+    r"\bpassports?\b",
+    r"\bdriver licenses?\b",
+    r"\bdriverlicenses?\b",
+    r"\bsecrets?\b",
+    r"\bapi keys?\b",
+    r"\bapikeys?\b",
+    r"\btoken\b",
     r"\bauth(?!or)\b",
     r"\b(first name|last name|full name|given name|family name|surname)\b",
-    r"\busername\b", r"\buser name\b",
+    r"\busername\b",
+    r"\buser name\b",
     r"\b(device id|deviceid|mac address|macaddress|imei|imsi|udid|idfa|gaid)\b",
     r"\b(latitude|longitude|geo|location|gps coord)\b",
     r"\b(salary|compensation|income|wage|pay)\b",
     r"\b(medical|diagnosis|prescription|health)\b",
     r"\b(race|ethnicity|religion|gender|orientation)\b",
-] 
+]
 
 
 def _column_name(entry: Any) -> str:
@@ -119,9 +154,11 @@ def suggest_followups(
         if numeric:
             suggestions.append(f"Summarize `{numeric[0]}` (min, max, average)")
         else:
-            suggestions.append(f"Show first 10 rows of {table_name}" if table_name else "Show top 10 rows")
+            suggestions.append(
+                f"Show first 10 rows of {table_name}" if table_name else "Show top 10 rows"
+            )
 
-    return suggestions[:4] 
+    return suggestions[:4]
 
 
 def explain_error(err: str, schema: list[dict] | None = None) -> str:

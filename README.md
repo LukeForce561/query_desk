@@ -10,6 +10,8 @@ querydesk
 # → http://localhost:8501
 ```
 
+![QueryDesk architecture: Streamlit canvas UI today, agent router and tools, layered fail-closed SQL guard, schema discovery, DuckDB and SQLAlchemy multi-database execution, Ollama and OpenAI-compatible LLM providers, supervised plugins, audit log, PII detection, rate limits, and OS keyring; roadmap React frontend and FastAPI backend replace the Streamlit UI only](docs/architecture.svg)
+
 ## Features
 
 ### Core

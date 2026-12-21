@@ -1,0 +1,125 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="820" viewBox="0 0 1240 820" role="img" aria-labelledby="title desc">
+  <title id="title">QueryDesk architecture</title>
+  <desc id="desc">Local-first agentic BI harness: Streamlit UI today, agent router and tools, layered SQL guard, schema discovery, DuckDB and SQLAlchemy multi-database execution, Ollama and OpenAI-compatible LLM providers, supervised plugins, audit log, PII detection, rate limits, and OS keyring. Roadmap: React frontend and FastAPI backend replace the Streamlit UI only.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#94a3b8"/>
+    </marker>
+    <style>
+      .bg { fill: #0f172a; }
+      .box { fill: #1e293b; stroke: #475569; stroke-width: 1.5; rx: 12; }
+      .box-accent { fill: #1e1b4b; stroke: #6366f1; stroke-width: 1.5; rx: 12; }
+      .box-road { fill: #111827; stroke: #64748b; stroke-width: 1.5; stroke-dasharray: 7 5; rx: 12; }
+      .band { fill: #16213a; stroke: #334155; stroke-width: 1.5; rx: 12; }
+      .h { font: 700 30px -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; fill: #f1f5f9; }
+      .sub { font: 400 15px -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; fill: #94a3b8; }
+      .t { font: 700 17px -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; fill: #e2e8f0; }
+      .s { font: 400 13.5px -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; fill: #a5b4c9; }
+      .lbl { font: 600 12px -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; fill: #818cf8; letter-spacing: 1.5px; }
+      .line { stroke: #94a3b8; stroke-width: 1.8; fill: none; marker-end: url(#arrow); }
+      .dash { stroke: #64748b; stroke-width: 1.6; fill: none; stroke-dasharray: 6 5; marker-end: url(#arrow); }
+    </style>
+  </defs>
+
+  <rect class="bg" x="0" y="0" width="1240" height="820"/>
+  <text class="h" x="44" y="56">QueryDesk architecture</text>
+  <text class="sub" x="44" y="84">Local-first agentic BI harness — everything runs on your machine except the LLM endpoint you configure.</text>
+
+  <!-- LLM providers (above agent) -->
+  <rect class="box" x="560" y="112" width="300" height="86"/>
+  <text class="lbl" x="582" y="140">LLM PROVIDERS</text>
+  <text class="t" x="582" y="164">Ollama · OpenAI-compatible</text>
+  <text class="s" x="582" y="185">local, or OpenAI / Anthropic / Groq / …</text>
+
+  <!-- Main flow row -->
+  <rect class="box" x="44" y="248" width="180" height="128"/>
+  <text class="lbl" x="64" y="278">YOU</text>
+  <text class="t" x="64" y="304">Natural language</text>
+  <text class="s" x="64" y="328">questions, /commands,</text>
+  <text class="s" x="64" y="348">CSV / Parquet files</text>
+
+  <rect class="box-accent" x="264" y="248" width="224" height="128"/>
+  <text class="lbl" x="284" y="278">UI — TODAY</text>
+  <text class="t" x="284" y="304">Streamlit canvas UI</text>
+  <text class="s" x="284" y="328">schema drawer · command bar</text>
+  <text class="s" x="284" y="348">chart editor · dashboards</text>
+
+  <rect class="box-accent" x="528" y="248" width="224" height="128"/>
+  <text class="lbl" x="548" y="278">AGENT</text>
+  <text class="t" x="548" y="304">Agent router + tools</text>
+  <text class="s" x="548" y="328">run_sql · generate_chart</text>
+  <text class="s" x="548" y="348">list_tables · summarize</text>
+
+  <rect class="box" x="792" y="248" width="196" height="128"/>
+  <text class="lbl" x="812" y="278">SQL SAFETY</text>
+  <text class="t" x="812" y="304">Layered SQL guard</text>
+  <text class="s" x="812" y="328">fail-closed, read-only</text>
+  <text class="s" x="812" y="348">verb allow-list · masking</text>
+
+  <rect class="box" x="1028" y="248" width="168" height="128"/>
+  <text class="lbl" x="1048" y="272">DATABASES</text>
+  <text class="t" x="1048" y="296">Your data</text>
+  <text class="s" x="1048" y="318">Postgres · MySQL</text>
+  <text class="s" x="1048" y="334">SQLite · DuckDB</text>
+  <text class="s" x="1048" y="350">BigQuery · Snowflake</text>
+  <text class="s" x="1048" y="366">MSSQL</text>
+
+  <!-- flow arrows -->
+  <path class="line" d="M224,312 L258,312"/>
+  <path class="line" d="M488,312 L522,312"/>
+  <path class="line" d="M752,312 L786,312"/>
+  <path class="line" d="M988,312 L1022,312"/>
+  <!-- LLM <-> agent -->
+  <path class="line" d="M660,198 L648,242"/>
+  <path class="dash" d="M700,242 L712,198"/>
+
+  <!-- Second row: executor/schema, plugins, roadmap -->
+  <rect class="box" x="792" y="424" width="404" height="104"/>
+  <text class="lbl" x="812" y="452">EXECUTION + DISCOVERY</text>
+  <text class="t" x="812" y="478">SQLAlchemy executor · discovery</text>
+  <text class="s" x="812" y="500">multi-DB engines, auto-LIMIT, row/time caps</text>
+  <text class="s" x="812" y="518">schema: tables, columns, keys, samples</text>
+
+  <rect class="box" x="528" y="424" width="224" height="104"/>
+  <text class="lbl" x="548" y="452">PLUGINS</text>
+  <text class="t" x="548" y="478">Supervised plugins</text>
+  <text class="s" x="548" y="502">approval before execution</text>
+
+  <rect class="box-road" x="44" y="424" width="444" height="104"/>
+  <text class="lbl" x="64" y="452">ROADMAP — REPLACES THE UI LAYER ONLY</text>
+  <text class="t" x="64" y="478">React frontend + FastAPI backend</text>
+  <text class="s" x="64" y="500">Python core (guard, router, DuckDB, plugins)</text>
+  <text class="s" x="64" y="518">carries over unchanged</text>
+
+  <!-- guard -> executor -> databases; schema context back to agent; agent -> plugins; roadmap -> agent -->
+  <path class="line" d="M890,376 L890,418"/>
+  <path class="line" d="M1112,424 L1112,382"/>
+  <path class="dash" d="M792,500 L758,500 L758,382"/>
+  <path class="line" d="M640,376 L640,418"/>
+  <path class="dash" d="M488,470 L522,470"/>
+
+  <!-- Bottom band: local state & cross-cutting safety -->
+  <rect class="band" x="44" y="576" width="1152" height="150"/>
+  <text class="lbl" x="68" y="608">LOCAL STATE + CROSS-CUTTING SAFETY</text>
+  <text class="t" x="68" y="640">DuckDB store</text>
+  <text class="s" x="68" y="664">conversations, saved</text>
+  <text class="s" x="68" y="684">queries, jobs, results</text>
+
+  <text class="t" x="308" y="640">Audit log</text>
+  <text class="s" x="308" y="664">every SQL statement:</text>
+  <text class="s" x="308" y="684">source, rows, duration</text>
+
+  <text class="t" x="548" y="640">PII detection</text>
+  <text class="s" x="548" y="664">email / phone / SSN /</text>
+  <text class="s" x="548" y="684">card columns flagged</text>
+
+  <text class="t" x="788" y="640">Rate limits</text>
+  <text class="s" x="788" y="664">per-connection + global</text>
+  <text class="s" x="788" y="684">LLM sliding windows</text>
+
+  <text class="t" x="1008" y="640">OS keyring</text>
+  <text class="s" x="1008" y="664">API keys in the platform</text>
+  <text class="s" x="1008" y="684">keychain, never in code</text>
+
+  <text class="sub" x="44" y="772">No telemetry. No external services except the LLM endpoint you configure.</text>
+</svg>

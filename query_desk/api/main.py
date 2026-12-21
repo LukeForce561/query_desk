@@ -18,18 +18,21 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
+from query_desk.api.providers import router as providers_router
 from query_desk.tools.agent_router import AgentRouter
 from query_desk.tools.schema_discovery import discover_schema
 from query_desk.tools.sql_executor import SQLExecutor
 from query_desk.tools.sql_guard import validate_read_only
 
-app = FastAPI(title="QueryDesk API", version="0.1.0-scaffold")
+app = FastAPI(title="QueryDesk API", version="0.2.0-ui-slices-1-2")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://127.0.0.1:5173", "http://localhost:5173"],
-    allow_methods=["GET", "POST"],
+    allow_methods=["GET", "POST", "PUT", "DELETE"],
     allow_headers=["Content-Type"],
 )
+
+app.include_router(providers_router)
 
 executor = SQLExecutor()
 router = AgentRouter(executor)

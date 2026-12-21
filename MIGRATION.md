@@ -22,6 +22,21 @@ churn. The Python core is the asset and carries over unchanged.
   connections, guarded query with preview caption).
 - `tests/test_api_scaffold.py` — endpoint tests against SQLite.
 
+## UI slices 1+2 (Dec 21, 2026)
+- `query_desk/api/providers.py` — provider/coding-plan settings:
+  `GET /providers/presets` (ZAI GLM Coding Plan, MiniMax M Plan, custom
+  OpenAI-compatible, Ollama local, Anthropic), saved-model CRUD
+  (`GET|POST /providers/models`, `GET|PUT|DELETE /providers/models/{id}`,
+  `POST /providers/models/{id}/activate`), and
+  `GET /providers/ollama/models` (offline-tolerant local model list).
+  Saved models share the Streamlit app's ConversationStore; keys go to the
+  OS keyring via `utils/secrets.py` and are never echoed (`has_api_key` only).
+- `frontend/` — polished canvas shell: navy theme, schema drawer (sample
+  schema), floating command bar, sample chart+table result, provider
+  settings panel with preset picker. Renders sample data with no backend;
+  settings save through the API when uvicorn is running.
+- `tests/test_api_providers.py` — preset/CRUD/key-never-echoed tests.
+
 Run:
 ```bash
 pip install -e ".[api]"
